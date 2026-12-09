@@ -54,7 +54,9 @@ export default function Roulette({ onSpinEnd, onSpinStart, spinning }) {
           audio.volume = 0.45;
           audio.playbackRate = 1.0;
           audio.play().catch(() => {}); // silencia el error si el browser bloquea
-        } catch (_) {}
+          } catch {
+            // ignorar bloqueo de autoplay en móviles
+          }
       }, t);
       tickTimersRef.current.push(id);
     });
@@ -161,12 +163,11 @@ export default function Roulette({ onSpinEnd, onSpinStart, spinning }) {
   };
 
   return (
-    <div className="flex flex-col items-center justify-center relative w-full max-w-lg mx-auto p-2">
-      
-      {/* Ruleta */}
-      <div 
+    <div className="flex flex-col items-center justify-center relative w-full max-w-lg mx-auto px-2 py-1">
+      {/* Ruleta escalada tanto por ancho (vw) como por alto dinámico (dvh) para tablets y celulares */}
+      <div
         ref={containerRef}
-        className="relative w-[85vw] max-w-[340px] aspect-square rounded-full shadow-2xl border-4 border-white/80 bg-white/10 backdrop-blur-sm p-1 mt-4"
+        className="relative w-[min(72vw,38dvh,300px)] sm:w-[min(58vw,44dvh,340px)] aspect-square rounded-full shadow-2xl border-4 border-white/80 bg-white/10 backdrop-blur-sm p-1 mt-1 sm:mt-2"
         style={{ cursor: spinning ? 'default' : 'pointer' }}
         onClick={handleSpinClick}
       >
@@ -193,10 +194,10 @@ export default function Roulette({ onSpinEnd, onSpinStart, spinning }) {
         </div>
       </div>
 
-      {/* Botón Girar (Opcional, también se puede clickear la ruleta) */}
+      {/* Botón Girar táctil */}
       <motion.button
-        className="mt-8 px-8 py-3 bg-white text-epas-sky font-black text-xl rounded-full shadow-lg"
-        whileHover={{ scale: 1.05 }}
+        type="button"
+        className="mt-4 sm:mt-6 min-h-[50px] px-8 py-3 bg-white text-epas-sky font-black text-base sm:text-xl rounded-full shadow-lg cursor-pointer"
         whileTap={{ scale: 0.95 }}
         onClick={handleSpinClick}
         disabled={spinning}

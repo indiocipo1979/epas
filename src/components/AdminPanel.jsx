@@ -1,7 +1,9 @@
 // ─── AdminPanel.jsx ───
-// Panel de administración para gestionar preguntas y VER ESTADÍSTICAS.
+// Panel de administración organizado con un panel propio por cada módulo temático (Módulos 1, 2 y 3)
+// + pestaña de Estadísticas. En cada módulo el administrador puede subir preguntas desde Word (.docx)
+// o armarlas/editarlas manualmente dentro del panel de ese módulo.
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   getPreguntas,
@@ -9,108 +11,363 @@ import {
   updatePregunta,
   deletePregunta,
   reorderPregunta,
-  resetPreguntas,
+  importarPreguntasEnModulo,
+  clearPreguntasModulo,
+  restaurarPreguntasModulo,
   getEstadisticas,
   deleteParticipacion,
+  getModuloGuardado,
+  saveModuloGuardado,
+  normalizarPregunta,
 } from '../utils/questionStorage';
-import { PREGUNTAS as PREGUNTAS_DEFAULT } from '../data/questions';
+import {
+  PREGUNTAS as PREGUNTAS_DEFAULT,
+  MODULO_DEFAULT,
+  PREGUNTAS_POR_PARTIDA,
+  getModulosConfigurados,
+  saveModuloMeta,
+} from '../data/questions';
 import ImportModal from './ImportModal';
 
-// ── Emojis disponibles ──
-const EMOJIS = ['🌊', '🚰', '🏔️', '🌵', '💧', '🏢', '🌱', '🔧', '🚿', '🤝', '🐟', '⭐', '🌍', '🧪', '🏠', '❄️', '☀️', '🌧️', '🏞️', '🐠'];
+const EMOJIS = [
+  '🌊', '🚰', '🏔️', '🌵', '💧', '🏢', '🏛️', '🌱', '🔧', '🚿',
+  '🤝', '🌍', '🧪', '🔬', '🏠', '☀️', '⚙️', '♻️', '🍳', '🧻', '🎨', '💊',
+];
 
-// ── Template pregunta ──
-const PREGUNTA_VACIA = { emoji: '💧', tema: 'Curiosidades', pregunta: '', opciones: ['', '', '', ''], correcta: 0, dato: '' };
+const crearPreguntaVacia = (moduloId) => ({
+  modulo: moduloId,
+  emoji: '💧',
+  tema: 'Curiosidades',
+  pregunta: '',
+  opciones: [
+    { texto: '', esCorrecta: true },
+    { texto: '', esCorrecta: false },
+    { texto: '', esCorrecta: false },
+    { texto: '', esCorrecta: false },
+  ],
+  datoExtra: '',
+});
 
 export default function AdminPanel({ onVolver }) {
-  const [view, setView] = useState('preguntas'); // 'preguntas' | 'stats'
+  const [modulos, setModulos] = useState(() => getModulosConfigurados());
+  // Pestaña activa: id del módulo ('consumo_conciencia' | 'institucional_epas' | 'modulo_3') o 'stats'
+  const [activeTab, setActiveTab] = useState(() => getModuloGuardado());
+  const [moduloActivoJuego, setModuloActivoJuego] = useState(() =>
+    getModuloGuardado()
+  );
+
   const [preguntas, setPreguntas] = useState([]);
-  const [stats, setStats] = useState({ total: 0, promedio: 0, recientes: [] });
-  const [loading, setLoading] = useState(true);
-  const [editando, setEditando] = useState(null);
-  const [form, setForm] = useState({ ...PREGUNTA_VACIA });
+  const [stats, setStats] = useState({
+    total: 0,
+    promedio: 0,
+    ranking: [],
+    recientes: [],
+  });
+  const [, setLoading] = useState(true);
+
+  // Estado del constructor/editor manual de preguntas del módulo actual
+  const [editando, setEditando] = useState(null); // null | 'nueva' | pregunta.id
+  const [form, setForm] = useState(() => crearPreguntaVacia(MODULO_DEFAULT));
+
+  // Estado para editar título/descripción/habilitación de un módulo (especialmente útil para Módulo 3)
+  const [editandoMetaModulo, setEditandoMetaModulo] = useState(false);
+  const [metaForm, setMetaForm] = useState({
+    titulo: '',
+    publico: '',
+    descripcion: '',
+    icono: '🌱',
+    habilitado: true,
+  });
+
+  // Modales de confirmación e importación
   const [confirmDelete, setConfirmDelete] = useState(null);
-  const [confirmDeleteParticipacion, setConfirmDeleteParticipacion] = useState(null);
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmClearModulo, setConfirmClearModulo] = useState(false);
+  const [confirmRestoreModulo, setConfirmRestoreModulo] = useState(false);
+  const [confirmDeleteParticipacion, setConfirmDeleteParticipacion] =
+    useState(null);
   const [showImport, setShowImport] = useState(false);
   const [toast, setToast] = useState(null);
 
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = useCallback(async () => {
     try {
       const [pData, sData] = await Promise.all([
         getPreguntas(),
-        getEstadisticas()
+        getEstadisticas(),
       ]);
-      setPreguntas(pData || PREGUNTAS_DEFAULT);
+      const normalizadas = (pData || []).map((p, i) =>
+        normalizarPregunta(p, i)
+      );
+      setPreguntas(normalizadas);
       setStats(sData);
     } catch (error) {
       console.error(error);
-      setPreguntas(PREGUNTAS_DEFAULT);
+      setPreguntas(PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i)));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    let cancelado = false;
+    (async () => {
+      try {
+        const [pData, sData] = await Promise.all([
+          getPreguntas(),
+          getEstadisticas(),
+        ]);
+        if (cancelado) return;
+        const normalizadas = (pData || []).map((p, i) =>
+          normalizarPregunta(p, i)
+        );
+        setPreguntas(normalizadas);
+        setStats(sData);
+      } catch (error) {
+        console.error(error);
+        if (!cancelado) {
+          setPreguntas(
+            PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i))
+          );
+        }
+      } finally {
+        if (!cancelado) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, []);
 
   const showToast = (msg, tipo = 'success') => {
     setToast({ msg, tipo });
-    setTimeout(() => setToast(null), 2500);
+    setTimeout(() => setToast(null), 2600);
   };
 
-  const handleNueva = () => { setForm({ ...PREGUNTA_VACIA }); setEditando('nueva'); };
-  const handleEditar = (p) => { setForm({ ...p, opciones: [...p.opciones] }); setEditando(p.id); };
+  const moduloEnVista = useMemo(
+    () => modulos.find((m) => m.id === activeTab) || null,
+    [modulos, activeTab]
+  );
 
-  const handleImportarMasivo = async (nuevasPreguntas) => {
-    setShowImport(false);
+  const preguntasDelModulo = useMemo(() => {
+    if (!moduloEnVista) return [];
+    return preguntas.filter((p) => p.modulo === moduloEnVista.id);
+  }, [preguntas, moduloEnVista]);
+
+  const tieneBancoBaseSugerido = useMemo(() => {
+    if (!moduloEnVista) return false;
+    return PREGUNTAS_DEFAULT.some((p) => p.modulo === moduloEnVista.id);
+  }, [moduloEnVista]);
+
+  // Al cambiar de pestaña de módulo, cerramos paneles laterales abiertos de otro módulo
+  const cambiarTab = (tabId) => {
+    setActiveTab(tabId);
+    setEditando(null);
+    setEditandoMetaModulo(false);
+  };
+
+  const handleSeleccionarModuloJuego = (modId) => {
+    const mod = modulos.find((m) => m.id === modId);
+    if (!mod?.habilitado) {
+      showToast('Activá primero este módulo para seleccionarlo en la Trivia', 'error');
+      return;
+    }
+    const guardado = saveModuloGuardado(modId);
+    setModuloActivoJuego(guardado);
+    showToast(`✅ "${mod.titulo}" quedó seleccionado para la Trivia`);
+  };
+
+  // ── Edición de datos del módulo (nombre, público, descripción, habilitado) ──
+  const abrirEdicionMetaModulo = () => {
+    if (!moduloEnVista) return;
+    setMetaForm({
+      titulo: moduloEnVista.titulo,
+      publico: moduloEnVista.publico,
+      descripcion: moduloEnVista.descripcion,
+      icono: moduloEnVista.icono,
+      habilitado: moduloEnVista.habilitado,
+    });
+    setEditandoMetaModulo(true);
+  };
+
+  const guardarMetaModulo = () => {
+    if (!moduloEnVista) return;
+    if (!metaForm.titulo.trim()) {
+      return showToast('El módulo necesita un título', 'error');
+    }
+    // Evitar dejar los 3 módulos deshabilitados al mismo tiempo
+    const otrosHabilitados = modulos.some(
+      (m) => m.id !== moduloEnVista.id && m.habilitado
+    );
+    if (!metaForm.habilitado && !otrosHabilitados) {
+      return showToast('Debe quedar al menos un módulo habilitado', 'error');
+    }
+
+    const actualizados = saveModuloMeta(moduloEnVista.id, {
+      titulo: metaForm.titulo.trim(),
+      publico: metaForm.publico.trim(),
+      descripcion: metaForm.descripcion.trim(),
+      icono: metaForm.icono || '💧',
+      habilitado: Boolean(metaForm.habilitado),
+    });
+    setModulos(actualizados);
+
+    // Si deshabilitaron el que estaba activo en la trivia, reasignar al primer habilitado
+    if (!metaForm.habilitado && moduloActivoJuego === moduloEnVista.id) {
+      const nuevoActivo = saveModuloGuardado(
+        actualizados.find((m) => m.habilitado)?.id || MODULO_DEFAULT
+      );
+      setModuloActivoJuego(nuevoActivo);
+    }
+
+    setEditandoMetaModulo(false);
+    showToast('✅ Configuración del módulo actualizada');
+  };
+
+  const toggleHabilitadoRapido = () => {
+    if (!moduloEnVista) return;
+    const nuevoEstado = !moduloEnVista.habilitado;
+    const otrosHabilitados = modulos.some(
+      (m) => m.id !== moduloEnVista.id && m.habilitado
+    );
+    if (!nuevoEstado && !otrosHabilitados) {
+      return showToast('Debe quedar al menos un módulo habilitado', 'error');
+    }
+    const actualizados = saveModuloMeta(moduloEnVista.id, {
+      habilitado: nuevoEstado,
+    });
+    setModulos(actualizados);
+    if (!nuevoEstado && moduloActivoJuego === moduloEnVista.id) {
+      const fallback = saveModuloGuardado(
+        actualizados.find((m) => m.habilitado)?.id || MODULO_DEFAULT
+      );
+      setModuloActivoJuego(fallback);
+    }
+    showToast(
+      nuevoEstado
+        ? `✅ ${moduloEnVista.titulo} habilitado en Configuración`
+        : `⏸️ ${moduloEnVista.titulo} ocultado del selector público`
+    );
+  };
+
+  // ── Armado y edición manual de preguntas en el módulo actual ──
+  const handleNuevaPreguntaEnModulo = () => {
+    if (!moduloEnVista) return;
+    setForm(crearPreguntaVacia(moduloEnVista.id));
+    setEditando('nueva');
+  };
+
+  const handleEditarPregunta = (p) => {
+    const norm = normalizarPregunta(p);
+    setForm({
+      ...norm,
+      opciones: norm.opciones.map((o) => ({ ...o })),
+    });
+    setEditando(p.id);
+  };
+
+  const handleGuardarPregunta = async () => {
+    if (!form.pregunta.trim()) {
+      return showToast('Escribí el enunciado de la pregunta', 'error');
+    }
+    const opcionesConTexto = form.opciones.filter((o) => o.texto.trim() !== '');
+    if (opcionesConTexto.length < 2) {
+      return showToast('Completá al menos 2 opciones de respuesta', 'error');
+    }
+    if (!opcionesConTexto.some((o) => o.esCorrecta)) {
+      opcionesConTexto[0] = { ...opcionesConTexto[0], esCorrecta: true };
+    }
     setLoading(true);
     try {
-      // Agregamos una por una (o podrías hacer un rpc en supabase para bulk)
-      for (const p of nuevasPreguntas) {
-        await addPregunta(p);
-      }
-      await fetchData();
-      showToast(`✨ Se importaron ${nuevasPreguntas.length} preguntas!`);
-    } catch (e) {
-      showToast('❌ Error en la importación masiva', 'error');
+      const payload = {
+        ...form,
+        opciones: opcionesConTexto,
+        modulo: moduloEnVista ? moduloEnVista.id : form.modulo,
+      };
+      const nuevas =
+        editando === 'nueva'
+          ? await addPregunta(payload)
+          : await updatePregunta(editando, payload);
+      setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
+      setEditando(null);
+      showToast(
+        editando === 'nueva'
+          ? '✅ Pregunta agregada al módulo'
+          : '✅ Pregunta actualizada'
+      );
+    } catch {
+      showToast('❌ Error al guardar la pregunta', 'error');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleGuardar = async () => {
-    if (!form.pregunta.trim()) return showToast('Escribí la pregunta', 'error');
-    setLoading(true);
-    try {
-      let nuevas;
-      if (editando === 'nueva') nuevas = await addPregunta(form);
-      else nuevas = await updatePregunta(editando, form);
-      setPreguntas(nuevas);
-      setEditando(null);
-      showToast('✅ Guardado correctamente');
-    } catch (e) { showToast('❌ Error al guardar', 'error'); }
-    finally { setLoading(false); }
+  const handleReordenar = async (id, direccion) => {
+    if (!moduloEnVista) return;
+    const nuevas = await reorderPregunta(id, direccion, moduloEnVista.id);
+    setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
   };
 
   const handleEliminar = async (id) => {
     setLoading(true);
     const nuevas = await deletePregunta(id);
-    setPreguntas(nuevas);
+    setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
     setConfirmDelete(null);
     setLoading(false);
-    showToast('🗑️ Eliminada');
+    showToast('🗑️ Pregunta eliminada del módulo');
   };
 
-  const handleReset = async () => {
+  const handleImportarWordEnModulo = async (
+    moduloDestinoId,
+    lotePreguntas,
+    modoCarga,
+    metaParaGuardar = null
+  ) => {
+    setShowImport(false);
     setLoading(true);
-    const nuevas = await resetPreguntas();
-    setPreguntas(nuevas);
-    setConfirmReset(false);
+    try {
+      const nuevas = await importarPreguntasEnModulo(
+        moduloDestinoId,
+        lotePreguntas,
+        modoCarga,
+        metaParaGuardar
+      );
+      if (metaParaGuardar) {
+        const actualizados = saveModuloMeta(moduloDestinoId, metaParaGuardar);
+        setModulos(actualizados);
+      } else {
+        setModulos(getModulosConfigurados());
+      }
+      setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
+      setActiveTab(moduloDestinoId);
+      showToast(
+        metaParaGuardar
+          ? `✨ Explicación y ${lotePreguntas.length} preguntas guardadas en el módulo!`
+          : `✨ Se cargaron ${lotePreguntas.length} preguntas en el módulo!`
+      );
+    } catch {
+      showToast('❌ Error al importar el archivo Word', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVaciarModuloActual = async () => {
+    if (!moduloEnVista) return;
+    setLoading(true);
+    const nuevas = await clearPreguntasModulo(moduloEnVista.id);
+    setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
+    setConfirmClearModulo(false);
     setLoading(false);
-    showToast('🔄 Restauradas');
+    showToast(`🗑️ Se vaciaron las preguntas de ${moduloEnVista.titulo}`);
+  };
+
+  const handleRestaurarModuloActual = async () => {
+    if (!moduloEnVista) return;
+    setLoading(true);
+    const nuevas = await restaurarPreguntasModulo(moduloEnVista.id);
+    setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
+    setConfirmRestoreModulo(false);
+    setLoading(false);
+    showToast(`🔄 Banco sugerido cargado en ${moduloEnVista.titulo}`);
   };
 
   const handleEliminarParticipacion = async (id) => {
@@ -123,7 +380,7 @@ export default function AdminPanel({ onVolver }) {
       } else {
         showToast('❌ Error al eliminar participación', 'error');
       }
-    } catch (e) {
+    } catch {
       showToast('❌ Error al eliminar participación', 'error');
     } finally {
       setConfirmDeleteParticipacion(null);
@@ -131,129 +388,585 @@ export default function AdminPanel({ onVolver }) {
     }
   };
 
-  const LETTERS = ['A', 'B', 'C', 'D'];
+  const LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
   return (
     <div className="fixed inset-0 flex flex-col bg-slate-900 font-sans text-white overflow-hidden">
-      
-      {/* ═══ HEADER ═══ */}
-      <div className="bg-slate-800/50 border-b border-white/10 p-4 flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center gap-4">
-          <button onClick={onVolver} className="bg-white/10 hover:bg-white/20 px-4 py-2 rounded-xl text-sm font-bold transition-all">
-            ← Volver al juego
-          </button>
-          <div>
-            <h1 className="text-xl font-black tracking-tight flex items-center gap-2">
-              📊 Panel de Control
-            </h1>
-            <div className="flex gap-4 mt-1">
-              <button 
-                onClick={() => setView('preguntas')}
-                className={`text-xs font-black uppercase tracking-widest pb-1 border-b-2 transition-all ${view === 'preguntas' ? 'border-cyan-500 text-cyan-400' : 'border-transparent text-white/40 hover:text-white'}`}
-              >
-                Preguntas
-              </button>
-              <button 
-                onClick={() => setView('stats')}
-                className={`text-xs font-black uppercase tracking-widest pb-1 border-b-2 transition-all ${view === 'stats' ? 'border-cyan-500 text-cyan-400' : 'border-transparent text-white/40 hover:text-white'}`}
-              >
-                Estadísticas
-              </button>
+      {/* ═══ HEADER Y NAVEGACIÓN POR MÓDULOS ═══ */}
+      <div className="bg-slate-800/80 border-b border-white/10 px-3 sm:px-4 pt-2.5 sm:pt-3 pb-0 flex flex-col gap-2.5 flex-shrink-0 safe-pt">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <button
+              onClick={onVolver}
+              className="min-h-[38px] bg-white/10 active:bg-white/25 hover:bg-white/20 px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer flex-shrink-0"
+            >
+              ← Volver
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-xl font-black tracking-tight truncate">
+                ⚙️ Módulos EPAS
+              </h1>
+              <p className="hidden sm:block text-[11px] text-white/50 font-semibold truncate">
+                Subí Word (.docx) o armá preguntas manualmente en el panel de
+                cada módulo
+              </p>
             </div>
+          </div>
+
+          <div className="bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 px-3 py-1 rounded-full text-[11px] sm:text-xs font-black">
+            📚 {preguntas.length} total
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button 
-            onClick={() => setShowImport(true)}
-            className="bg-cyan-500 hover:bg-cyan-600 text-white px-4 py-1.5 rounded-full text-xs font-black transition-all shadow-lg flex items-center gap-2"
+        {/* Pestañas desplazables táctiles */}
+        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-0 -mx-1 px-1">
+          {modulos.map((mod) => {
+            const count = preguntas.filter((p) => p.modulo === mod.id).length;
+            const isTabActiva = activeTab === mod.id;
+            const esActivoEnJuego = moduloActivoJuego === mod.id;
+
+            return (
+              <button
+                key={mod.id}
+                type="button"
+                onClick={() => cambiarTab(mod.id)}
+                className={`min-h-[42px] flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-t-2xl text-xs sm:text-sm font-black border-t-2 border-x-2 transition-all whitespace-nowrap cursor-pointer ${
+                  isTabActiva
+                    ? 'bg-slate-900 border-cyan-400 text-white'
+                    : 'bg-slate-800/40 border-transparent text-white/55 hover:text-white'
+                }`}
+              >
+                <span>{mod.icono}</span>
+                <span>
+                  M{mod.numero}
+                  <span className="hidden md:inline">: {mod.titulo}</span>
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                    isTabActiva
+                      ? 'bg-cyan-500/25 text-cyan-300'
+                      : 'bg-white/10 text-white/60'
+                  }`}
+                >
+                  {count}
+                </span>
+                {esActivoEnJuego && (
+                  <span
+                    title="Módulo seleccionado actualmente en este dispositivo"
+                    className="w-2 h-2 rounded-full bg-emerald-400"
+                  />
+                )}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => cambiarTab('stats')}
+            className={`min-h-[42px] flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-t-2xl text-xs sm:text-sm font-black border-t-2 border-x-2 transition-all whitespace-nowrap cursor-pointer ml-auto ${
+              activeTab === 'stats'
+                ? 'bg-slate-900 border-amber-400 text-amber-300'
+                : 'bg-slate-800/40 border-transparent text-white/55 hover:text-white'
+            }`}
           >
-            📄 Importar Word
-          </button>
-          <div className="bg-cyan-500/10 text-cyan-400 border border-cyan-500/30 px-4 py-1.5 rounded-full text-xs font-black">
-            📚 {preguntas.length} Preguntas
-          </div>
-          <button onClick={() => setConfirmReset(true)} className="bg-red-500/10 text-red-400 border border-red-500/30 px-4 py-1.5 rounded-full text-xs font-black hover:bg-red-500/20 transition-all">
-            🔄 Restaurar
+            🏆 <span className="hidden sm:inline">Estadísticas</span>
           </button>
         </div>
       </div>
 
-      {/* ═══ CONTENT ═══ */}
+      {/* ═══ CONTENIDO PRINCIPAL ═══ */}
       <div className="flex-1 overflow-hidden flex">
-        
-        {/* VISTA PREGUNTAS */}
-        {view === 'preguntas' && (
-          <div className="flex-1 overflow-y-auto p-6 scrollbar-thin scrollbar-thumb-white/20">
-            <motion.button
-              onClick={handleNueva}
-              className="w-full p-6 border-2 border-dashed border-cyan-500/30 rounded-2xl text-cyan-400 font-black text-lg mb-6 hover:bg-cyan-500/5 hover:border-cyan-500 transition-all"
-              whileHover={{ scale: 1.01 }}
-            >
-              + Agregar nueva misión
-            </motion.button>
+        {/* ══════════════════════════════════════════════
+            PANEL DEDICADO DEL MÓDULO SELECCIONADO
+        ══════════════════════════════════════════════ */}
+        {moduloEnVista && (
+          <div className="flex-1 overflow-y-auto p-4 md:p-6">
+            <div className="max-w-5xl mx-auto space-y-5">
+              {/* Tarjeta cabecera del módulo */}
+              <div className="rounded-3xl p-5 md:p-6 border border-white/10 bg-gradient-to-br from-slate-800/90 to-slate-800/40 shadow-xl">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex items-start gap-4">
+                    <div
+                      className="w-14 h-14 rounded-2xl flex items-center justify-center text-3xl flex-shrink-0 shadow-lg"
+                      style={{ backgroundColor: moduloEnVista.badgeColor }}
+                    >
+                      {moduloEnVista.icono}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap mb-1">
+                        <span className="text-[11px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-white/10 text-cyan-300">
+                          Panel del Módulo {moduloEnVista.numero}
+                        </span>
+                        {moduloEnVista.habilitado ? (
+                          <span className="text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            Visible en Configuración
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            Oculto / En preparación
+                          </span>
+                        )}
+                        {moduloActivoJuego === moduloEnVista.id && (
+                          <span className="text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-cyan-500 text-slate-950">
+                            ✓ Activo en este dispositivo
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-2xl font-black text-white">
+                        {moduloEnVista.titulo}
+                      </h2>
+                      <p className="text-xs font-bold text-amber-300 mt-0.5">
+                        👥 {moduloEnVista.publico}
+                      </p>
+                      <p className="text-xs md:text-sm text-white/70 mt-1 max-w-2xl">
+                        {moduloEnVista.descripcion}
+                      </p>
+                    </div>
+                  </div>
 
-            <div className="space-y-3">
-              {preguntas.map((p, i) => (
-                <div key={p.id} className="bg-white/5 border border-white/10 rounded-2xl p-4 flex items-center gap-4 hover:bg-white/10 transition-all">
-                  <div className="w-10 h-10 bg-cyan-500/20 rounded-xl flex items-center justify-center text-cyan-400 font-black">
-                    {i + 1}
-                  </div>
-                  <div className="text-2xl">{p.emoji}</div>
-                  <div className="flex-1">
-                    <p className="font-bold text-sm leading-tight">{p.pregunta}</p>
-                    <p className="text-[10px] text-white/40 font-bold uppercase mt-1">Opción Correcta: {LETTERS[p.correcta]}</p>
-                  </div>
-                  <div className="flex gap-2">
-                    <button onClick={() => handleEditar(p)} className="p-2 bg-white/5 rounded-lg hover:bg-cyan-500/20 text-cyan-400 transition-all">✏️</button>
-                    <button onClick={() => setConfirmDelete(p.id)} className="p-2 bg-white/5 rounded-lg hover:bg-red-500/20 text-red-400 transition-all">🗑️</button>
+                  {/* Controles del módulo */}
+                  <div className="flex flex-wrap items-center gap-2 lg:justify-end">
+                    <button
+                      type="button"
+                      onClick={abrirEdicionMetaModulo}
+                      className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white transition-all cursor-pointer"
+                    >
+                      ✏️ Editar info del módulo
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={toggleHabilitadoRapido}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        moduloEnVista.habilitado
+                          ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30'
+                          : 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {moduloEnVista.habilitado
+                        ? '⏸️ Deshabilitar módulo'
+                        : '✅ Habilitar módulo en Trivia'}
+                    </button>
+
+                    {moduloEnVista.habilitado &&
+                      moduloActivoJuego !== moduloEnVista.id && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleSeleccionarModuloJuego(moduloEnVista.id)
+                          }
+                          className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-xs font-black text-white transition-all cursor-pointer"
+                        >
+                          🎯 Seleccionar para jugar
+                        </button>
+                      )}
                   </div>
                 </div>
-              ))}
+
+                {/* Editor inline de nombre/descripción del módulo */}
+                <AnimatePresence>
+                  {editandoMetaModulo && (
+                    <motion.div
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      className="mt-5 pt-5 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-4 overflow-hidden"
+                    >
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-white/50 block mb-1">
+                          Título del Módulo
+                        </label>
+                        <input
+                          value={metaForm.titulo}
+                          onChange={(e) =>
+                            setMetaForm((f) => ({
+                              ...f,
+                              titulo: e.target.value,
+                            }))
+                          }
+                          className="w-full bg-slate-900/70 border border-white/15 rounded-xl px-3 py-2.5 text-sm font-bold outline-none focus:border-cyan-400"
+                          placeholder="Ej: Eficiencia Hídrica..."
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-white/50 block mb-1">
+                          Público destinatario
+                        </label>
+                        <input
+                          value={metaForm.publico}
+                          onChange={(e) =>
+                            setMetaForm((f) => ({
+                              ...f,
+                              publico: e.target.value,
+                            }))
+                          }
+                          className="w-full bg-slate-900/70 border border-white/15 rounded-xl px-3 py-2.5 text-sm font-bold outline-none focus:border-cyan-400"
+                          placeholder="Ej: Ideal para escuelas secundarias..."
+                        />
+                      </div>
+                      <div className="md:col-span-2">
+                        <label className="text-[10px] font-black uppercase text-white/50 block mb-1">
+                          Descripción temática
+                        </label>
+                        <textarea
+                          value={metaForm.descripcion}
+                          onChange={(e) =>
+                            setMetaForm((f) => ({
+                              ...f,
+                              descripcion: e.target.value,
+                            }))
+                          }
+                          className="w-full bg-slate-900/70 border border-white/15 rounded-xl px-3 py-2 text-sm outline-none focus:border-cyan-400 h-16"
+                        />
+                      </div>
+                      <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-white/60">
+                            Ícono:
+                          </span>
+                          {['💧', '🏛️', '🌱', '🌊', '🧪', '🏔️', '♻️', '🎓'].map(
+                            (ic) => (
+                              <button
+                                key={ic}
+                                type="button"
+                                onClick={() =>
+                                  setMetaForm((f) => ({ ...f, icono: ic }))
+                                }
+                                className={`w-9 h-9 rounded-lg text-lg flex items-center justify-center border cursor-pointer ${
+                                  metaForm.icono === ic
+                                    ? 'bg-cyan-500/25 border-cyan-400'
+                                    : 'bg-white/5 border-white/10'
+                                }`}
+                              >
+                                {ic}
+                              </button>
+                            )
+                          )}
+                          <label className="ml-3 flex items-center gap-2 text-xs font-bold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={metaForm.habilitado}
+                              onChange={(e) =>
+                                setMetaForm((f) => ({
+                                  ...f,
+                                  habilitado: e.target.checked,
+                                }))
+                              }
+                              className="accent-cyan-500 w-4 h-4"
+                            />
+                            Habilitado para elegir en Configuración
+                          </label>
+                        </div>
+
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={guardarMetaModulo}
+                            className="px-5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-xs font-black text-white cursor-pointer"
+                          >
+                            💾 Guardar datos del módulo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditandoMetaModulo(false)}
+                            className="px-4 py-2 rounded-xl bg-white/10 text-xs font-bold cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Barra de estado del banco de este módulo */}
+                <div className="mt-4 pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-wrap text-xs font-bold">
+                    <span className="bg-white/10 px-3 py-1.5 rounded-xl text-white">
+                      📚{' '}
+                      <strong>{preguntasDelModulo.length}</strong> preguntas en{' '}
+                      {moduloEnVista.titulo}
+                    </span>
+                    {preguntasDelModulo.length >= 12 ? (
+                      <span className="bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-3 py-1.5 rounded-xl">
+                        ✅ Rotación óptima ({PREGUNTAS_POR_PARTIDA} por partida)
+                      </span>
+                    ) : preguntasDelModulo.length >= PREGUNTAS_POR_PARTIDA ? (
+                      <span className="bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 px-3 py-1.5 rounded-xl">
+                        ✓ Alcanza para {PREGUNTAS_POR_PARTIDA} preguntas
+                        (sugerido: 12 a 15)
+                      </span>
+                    ) : (
+                      <span className="bg-amber-500/15 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl">
+                        ⚠️ Cargá al menos {PREGUNTAS_POR_PARTIDA} preguntas para
+                        partidas completas (faltan{' '}
+                        {PREGUNTAS_POR_PARTIDA - preguntasDelModulo.length})
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {tieneBancoBaseSugerido && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRestoreModulo(true)}
+                        className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-white/70 hover:text-white transition-all cursor-pointer"
+                      >
+                        🔄 Cargar preguntas base EPAS
+                      </button>
+                    )}
+                    {preguntasDelModulo.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearModulo(true)}
+                        className="px-3 py-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/25 text-[11px] font-bold text-red-300 transition-all cursor-pointer"
+                      >
+                        🗑️ Vaciar módulo
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* ── DOS ACCIONES PRINCIPALES DEL MÓDULO: SUBIR WORD O ARMAR MANUALMENTE ── */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <motion.button
+                  type="button"
+                  onClick={() => setShowImport(true)}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.99 }}
+                  className="p-5 rounded-2xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-left shadow-lg border border-cyan-300/30 flex items-center gap-4 cursor-pointer"
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-white/15 flex items-center justify-center text-2xl flex-shrink-0">
+                    📄
+                  </div>
+                  <div>
+                    <p className="text-base font-black text-white">
+                      Subir archivo Word (.docx)
+                    </p>
+                    <p className="text-xs text-white/80 font-semibold">
+                      Importar lote de preguntas directamente a{' '}
+                      <strong>{moduloEnVista.titulo}</strong>
+                    </p>
+                  </div>
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  onClick={handleNuevaPreguntaEnModulo}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.99 }}
+                  className="p-5 rounded-2xl bg-slate-800 hover:bg-slate-750 border-2 border-dashed border-cyan-400/45 hover:border-cyan-400 text-left flex items-center gap-4 cursor-pointer transition-all"
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 text-cyan-300 flex items-center justify-center text-2xl flex-shrink-0 font-black">
+                    ＋
+                  </div>
+                  <div>
+                    <p className="text-base font-black text-cyan-300">
+                      Armar pregunta manualmente
+                    </p>
+                    <p className="text-xs text-white/65 font-semibold">
+                      Redactar pregunta, 4 opciones y dato extra en{' '}
+                      <strong>{moduloEnVista.titulo}</strong>
+                    </p>
+                  </div>
+                </motion.button>
+              </div>
+
+              {/* ── LISTADO DE PREGUNTAS DE ESTE MÓDULO ── */}
+              {preguntasDelModulo.length === 0 ? (
+                <div className="rounded-3xl border-2 border-dashed border-white/10 bg-white/[0.02] p-12 text-center">
+                  <div className="text-5xl mb-3">{moduloEnVista.icono}</div>
+                  <h3 className="text-lg font-black text-white mb-1">
+                    Este módulo todavía no tiene preguntas cargadas
+                  </h3>
+                  <p className="text-sm text-white/50 max-w-md mx-auto mb-6">
+                    Usá los botones de arriba para subir un documento Word
+                    (.docx) con las preguntas de{' '}
+                    <strong>{moduloEnVista.titulo}</strong> o armalas una por
+                    una desde este panel.
+                  </p>
+                  <div className="flex justify-center gap-3 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setShowImport(true)}
+                      className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-xs font-black text-white cursor-pointer"
+                    >
+                      📄 Subir Word (.docx)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleNuevaPreguntaEnModulo}
+                      className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-black text-white cursor-pointer"
+                    >
+                      ✏️ Crear primera pregunta
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {preguntasDelModulo.map((p, i) => (
+                    <div
+                      key={p.id}
+                      className="bg-white/[0.04] border border-white/10 rounded-2xl p-4 hover:bg-white/[0.07] transition-all"
+                    >
+                      <div className="flex items-start gap-3.5">
+                        <div className="w-9 h-9 bg-cyan-500/20 rounded-xl flex items-center justify-center text-cyan-300 font-black text-sm flex-shrink-0 mt-0.5">
+                          {i + 1}
+                        </div>
+                        <div className="text-2xl flex-shrink-0 mt-0.5">
+                          {p.emoji}
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-white/10 text-white/60">
+                              {p.tema}
+                            </span>
+                          </div>
+                          <p className="font-bold text-sm md:text-base text-white leading-snug mb-2.5">
+                            {p.pregunta}
+                          </p>
+
+                          {/* Opciones compactas con la correcta resaltada */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mb-2">
+                            {p.opciones.map((op, oi) => (
+                              <div
+                                key={oi}
+                                className={`text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-2 ${
+                                  op.esCorrecta
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold'
+                                    : 'bg-black/20 text-white/55'
+                                }`}
+                              >
+                                <span className="font-black">
+                                  {LETTERS[oi]}.
+                                </span>
+                                <span className="truncate">{op.texto}</span>
+                                {op.esCorrecta && (
+                                  <span className="ml-auto">✅</span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+
+                          {p.datoExtra && (
+                            <p className="text-xs text-cyan-200/75 bg-cyan-500/10 border border-cyan-500/15 rounded-lg px-2.5 py-1.5">
+                              💡 <strong>Dato extra:</strong> {p.datoExtra}
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Acciones por pregunta */}
+                        <div className="flex flex-col sm:flex-row gap-1.5 flex-shrink-0">
+                          <button
+                            type="button"
+                            disabled={i === 0}
+                            onClick={() => handleReordenar(p.id, 'up')}
+                            title="Subir orden"
+                            className="p-2 bg-white/5 rounded-lg hover:bg-white/15 text-white/60 disabled:opacity-25 text-xs cursor-pointer"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={i === preguntasDelModulo.length - 1}
+                            onClick={() => handleReordenar(p.id, 'down')}
+                            title="Bajar orden"
+                            className="p-2 bg-white/5 rounded-lg hover:bg-white/15 text-white/60 disabled:opacity-25 text-xs cursor-pointer"
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditarPregunta(p)}
+                            title="Editar pregunta"
+                            className="p-2 bg-white/5 rounded-lg hover:bg-cyan-500/20 text-cyan-400 transition-all cursor-pointer"
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(p.id)}
+                            title="Eliminar pregunta"
+                            className="p-2 bg-white/5 rounded-lg hover:bg-red-500/20 text-red-400 transition-all cursor-pointer"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* VISTA ESTADÍSTICAS */}
-        {view === 'stats' && (
-          <div className="flex-1 overflow-y-auto p-6 scrollbar-thin scrollbar-thumb-white/20">
-            {/* Cards de Stats */}
+        {/* ══════════════════════════════════════════════
+            VISTA ESTADÍSTICAS
+        ══════════════════════════════════════════════ */}
+        {activeTab === 'stats' && (
+          <div className="flex-1 overflow-y-auto p-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
               <div className="bg-gradient-to-br from-cyan-600 to-blue-700 p-8 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-sm mb-1">Participantes Totales</p>
+                <p className="text-white/60 font-black uppercase tracking-tighter text-sm mb-1">
+                  Participantes Totales
+                </p>
                 <h3 className="text-6xl font-black">{stats.total}</h3>
-                <p className="text-white/80 text-xs font-bold mt-2">Chicos que completaron la misión 💧</p>
+                <p className="text-white/80 text-xs font-bold mt-2">
+                  Partidas registradas 💧
+                </p>
               </div>
               <div className="bg-gradient-to-br from-amber-500 to-orange-600 p-8 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-sm mb-1">Efectividad General</p>
+                <p className="text-white/60 font-black uppercase tracking-tighter text-sm mb-1">
+                  Efectividad General
+                </p>
                 <h3 className="text-6xl font-black">{stats.promedio}%</h3>
-                <p className="text-white/80 text-xs font-bold mt-2">Promedio de aciertos en las escuelas 🎓</p>
+                <p className="text-white/80 text-xs font-bold mt-2">
+                  Promedio general de aciertos 🎓
+                </p>
               </div>
             </div>
 
-            {/* RANKING TOP 10 */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-              
               <div className="lg:col-span-1">
                 <h4 className="text-lg font-black mb-4 flex items-center gap-2 px-2 text-yellow-400">
                   🏆 Ranking Top 10
                 </h4>
                 <div className="bg-white/5 border border-white/10 rounded-3xl overflow-hidden shadow-2xl">
                   {stats.ranking?.map((r, i) => (
-                    <div key={r.id} className="flex items-center gap-4 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all">
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs ${i === 0 ? 'bg-yellow-400 text-slate-900' : i === 1 ? 'bg-slate-300 text-slate-900' : i === 2 ? 'bg-orange-500 text-white' : 'bg-white/10 text-white'}`}>
+                    <div
+                      key={r.id}
+                      className="flex items-center gap-4 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
+                    >
+                      <div
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs ${
+                          i === 0
+                            ? 'bg-yellow-400 text-slate-900'
+                            : i === 1
+                              ? 'bg-slate-300 text-slate-900'
+                              : i === 2
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-white/10 text-white'
+                        }`}
+                      >
                         #{i + 1}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-bold truncate text-sm">{r.nombre}</p>
-                        <p className="text-[10px] text-white/40 font-bold uppercase">{r.tiempo_total || 0} segundos</p>
+                        <p className="text-[10px] text-white/40 font-bold uppercase">
+                          {r.tiempo_total || 0} segundos
+                        </p>
                       </div>
                       <div className="text-cyan-400 font-black text-sm flex items-center gap-2">
-                        <span>{r.puntaje}/{r.total}</span>
-                        <button 
-                          onClick={() => setConfirmDeleteParticipacion(r)} 
+                        <span>
+                          {r.puntaje}/{r.total}
+                        </span>
+                        <button
+                          onClick={() => setConfirmDeleteParticipacion(r)}
                           title="Eliminar participación"
-                          className="text-red-400/50 hover:text-red-400 hover:bg-red-500/10 p-1 rounded transition-all text-xs"
+                          className="text-red-400/50 hover:text-red-400 hover:bg-red-500/10 p-1 rounded transition-all text-xs cursor-pointer"
                         >
                           🗑️
                         </button>
@@ -261,17 +974,18 @@ export default function AdminPanel({ onVolver }) {
                     </div>
                   ))}
                   {(!stats.ranking || stats.ranking.length === 0) && (
-                    <div className="p-8 text-center text-white/20 italic text-sm">No hay datos aún</div>
+                    <div className="p-8 text-center text-white/20 italic text-sm">
+                      No hay datos aún
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* LISTA COMPLETA RECIENTES */}
               <div className="lg:col-span-2">
                 <h4 className="text-lg font-black mb-4 flex items-center gap-2 px-2">
                   🕒 Últimas Participaciones
                 </h4>
-                <div className="bg-white/5 border border-white/10 rounded-3xl overflow-hidden shadow-2xl">
+                <div className="bg-white/5 border border-white/10 rounded-3xl overflow-x-auto shadow-2xl">
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-white/10 text-[10px] font-black uppercase text-white/50">
                       <tr>
@@ -283,15 +997,20 @@ export default function AdminPanel({ onVolver }) {
                       </tr>
                     </thead>
                     <tbody className="text-xs">
-                      {stats.recientes.map((r, i) => (
-                        <tr key={r.id} className="border-t border-white/5 hover:bg-white/5 transition-all">
+                      {stats.recientes?.map((r) => (
+                        <tr
+                          key={r.id}
+                          className="border-t border-white/5 hover:bg-white/5 transition-all"
+                        >
                           <td className="p-4 font-bold">{r.nombre}</td>
                           <td className="p-4">
                             <span className="bg-cyan-500/20 text-cyan-400 px-2 py-0.5 rounded-full font-black">
                               {r.puntaje}/{r.total}
                             </span>
                           </td>
-                          <td className="p-4 text-white/60">{r.tiempo_total || 0}s</td>
+                          <td className="p-4 text-white/60">
+                            {r.tiempo_total || 0}s
+                          </td>
                           <td className="p-4 text-white/30 font-bold">
                             {new Date(r.fecha).toLocaleDateString()}
                           </td>
@@ -299,7 +1018,7 @@ export default function AdminPanel({ onVolver }) {
                             <button
                               onClick={() => setConfirmDeleteParticipacion(r)}
                               title="Eliminar participación"
-                              className="text-red-400/50 hover:text-red-400 hover:bg-red-500/10 px-2 py-1 rounded-lg transition-all font-bold"
+                              className="text-red-400/50 hover:text-red-400 hover:bg-red-500/10 px-2 py-1 rounded-lg transition-all font-bold cursor-pointer"
                             >
                               🗑️
                             </button>
@@ -314,52 +1033,70 @@ export default function AdminPanel({ onVolver }) {
           </div>
         )}
 
-        {/* PANEL DERECHO DE EDICIÓN */}
+        {/* ══════════════════════════════════════════════
+            CONSTRUCTOR / EDITOR MANUAL DEL MÓDULO ACTUAL
+            (Modal a pantalla completa en celular/tablet vertical, panel lateral en lg+)
+        ══════════════════════════════════════════════ */}
         <AnimatePresence>
-          {editando !== null && (
-            <motion.div 
-              initial={{ x: 400, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: 400, opacity: 0 }}
-              className="w-full max-w-md bg-slate-800 border-l border-white/10 p-6 overflow-y-auto"
+          {editando !== null && moduloEnVista && (
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              className="fixed inset-0 z-[180] lg:static lg:z-auto w-full lg:max-w-md bg-slate-800 lg:border-l border-white/15 p-4 sm:p-6 overflow-y-auto shadow-2xl flex-shrink-0 safe-pt safe-pb-footer"
             >
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-xl font-black">{editando === 'nueva' ? '📝 Nueva Pregunta' : '✏️ Editar Pregunta'}</h2>
-                <button onClick={() => setEditando(null)} className="text-white/40 hover:text-white font-bold">✕</button>
+              <div className="flex justify-between items-start mb-4">
+                <div>
+                  <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300">
+                    {moduloEnVista.icono} Módulo {moduloEnVista.numero}:{' '}
+                    {moduloEnVista.titulo}
+                  </span>
+                  <h2 className="text-xl font-black mt-1">
+                    {editando === 'nueva'
+                      ? '📝 Armar Nueva Pregunta'
+                      : '✏️ Editar Pregunta'}
+                  </h2>
+                </div>
+                <button
+                  onClick={() => setEditando(null)}
+                  className="text-white/40 hover:text-white font-bold cursor-pointer text-lg"
+                >
+                  ✕
+                </button>
               </div>
 
-              {/* Emoji selector */}
-              <label className="text-[10px] font-black uppercase text-white/40 mb-2 block">Icono de la Misión</label>
-              <div className="flex flex-wrap gap-2 mb-6">
-                {EMOJIS.map(e => (
-                  <button key={e} onClick={() => setForm(f => ({ ...f, emoji: e }))} className={`w-10 h-10 text-xl rounded-xl flex items-center justify-center border-2 transition-all ${form.emoji === e ? 'border-cyan-500 bg-cyan-500/20' : 'border-white/10 bg-white/5 hover:border-white/30'}`}>
+              {/* Selector de ícono */}
+              <label className="text-[10px] font-black uppercase text-white/40 mb-2 block">
+                Ícono visual
+              </label>
+              <div className="flex flex-wrap gap-1.5 mb-5">
+                {EMOJIS.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => setForm((f) => ({ ...f, emoji: e }))}
+                    className={`w-9 h-9 text-lg rounded-xl flex items-center justify-center border-2 transition-all cursor-pointer ${
+                      form.emoji === e
+                        ? 'border-cyan-500 bg-cyan-500/20'
+                        : 'border-white/10 bg-white/5 hover:border-white/30'
+                    }`}
+                  >
                     {e}
                   </button>
                 ))}
               </div>
 
-              {/* Form */}
               <div className="space-y-4">
                 <div>
-                  <label className="text-[10px] font-black uppercase text-white/40 mb-2 block">Categoría (Tema de la Ruleta)</label>
-                  <select 
-                    value={form.tema || 'Curiosidades'} 
-                    onChange={e => {
-                      const selectedTema = e.target.value;
-                      const defaultEmojis = {
-                        'Ríos y Geografía': '🏞️',
-                        'Cuidado en Casa': '🏠',
-                        'EPAS y Neuquén': '🏢',
-                        'Salud y Cuerpo': '🧠',
-                        'Curiosidades': '💧'
-                      };
-                      setForm(f => ({ 
-                        ...f, 
-                        tema: selectedTema,
-                        emoji: (!f.emoji || f.emoji === '💧') ? (defaultEmojis[selectedTema] || '💧') : f.emoji 
-                      }));
-                    }}
-                    className="w-full bg-slate-700/50 border border-white/10 rounded-xl p-3 text-sm focus:border-cyan-500 outline-none text-white font-bold cursor-pointer"
+                  <label className="text-[10px] font-black uppercase text-white/40 mb-1.5 block">
+                    Categoría para Modo Ruleta
+                  </label>
+                  <select
+                    value={form.tema || 'Curiosidades'}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, tema: e.target.value }))
+                    }
+                    className="w-full bg-slate-700/60 border border-white/10 rounded-xl p-3 text-sm focus:border-cyan-500 outline-none text-white font-bold cursor-pointer"
                   >
                     <option value="Ríos y Geografía">🏞️ Ríos y Geografía</option>
                     <option value="Cuidado en Casa">🏠 Cuidado en Casa</option>
@@ -370,74 +1107,160 @@ export default function AdminPanel({ onVolver }) {
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-black uppercase text-white/40 mb-2 block">Pregunta</label>
-                  <textarea value={form.pregunta} onChange={e => setForm(f => ({ ...f, pregunta: e.target.value }))} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-sm focus:border-cyan-500 outline-none h-24" placeholder="¿Cuál es el río...?" />
+                  <label className="text-[10px] font-black uppercase text-white/40 mb-1.5 block">
+                    Enunciado de la Pregunta
+                  </label>
+                  <textarea
+                    value={form.pregunta}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, pregunta: e.target.value }))
+                    }
+                    className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-sm focus:border-cyan-500 outline-none h-24"
+                    placeholder="Escribí la pregunta aquí..."
+                  />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-black uppercase text-white/40 mb-2 block">Opciones</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-[10px] font-black uppercase text-white/40">
+                      Opciones (tocá la letra para marcar la correcta)
+                    </label>
+                    {form.opciones.length < 5 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((f) => ({
+                            ...f,
+                            opciones: [
+                              ...f.opciones,
+                              { texto: '', esCorrecta: false },
+                            ],
+                          }))
+                        }
+                        className="text-[11px] font-black text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                      >
+                        + Agregar opción
+                      </button>
+                    )}
+                  </div>
                   {form.opciones.map((op, i) => (
-                    <div key={i} className="flex gap-2 mb-2">
-                      <button onClick={() => setForm(f => ({ ...f, correcta: i }))} className={`w-10 h-10 rounded-xl font-black border-2 transition-all ${form.correcta === i ? 'bg-green-500 border-green-500 text-white' : 'bg-white/5 border-white/10 text-white/40'}`}>
+                    <div key={i} className="flex gap-2 mb-2 items-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((f) => ({
+                            ...f,
+                            opciones: f.opciones.map((item, idx) => ({
+                              ...item,
+                              esCorrecta: idx === i,
+                            })),
+                          }))
+                        }
+                        className={`w-10 h-10 rounded-xl font-black border-2 transition-all cursor-pointer flex-shrink-0 ${
+                          op.esCorrecta
+                            ? 'bg-emerald-500 border-emerald-400 text-white'
+                            : 'bg-white/5 border-white/10 text-white/40 hover:text-white'
+                        }`}
+                      >
                         {LETTERS[i]}
                       </button>
-                      <input value={op} onChange={e => {
-                        const nuevas = [...form.opciones]; nuevas[i] = e.target.value;
-                        setForm(f => ({ ...f, opciones: nuevas }));
-                      }} className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 text-sm focus:border-cyan-500 outline-none" />
+                      <input
+                        value={op.texto}
+                        placeholder={`Opción ${LETTERS[i]}${i >= 3 ? ' (opcional)' : ''}...`}
+                        onChange={(e) => {
+                          const texto = e.target.value;
+                          setForm((f) => ({
+                            ...f,
+                            opciones: f.opciones.map((item, idx) =>
+                              idx === i ? { ...item, texto } : item
+                            ),
+                          }));
+                        }}
+                        className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-sm focus:border-cyan-500 outline-none"
+                      />
+                      {form.opciones.length > 2 && (
+                        <button
+                          type="button"
+                          title="Quitar esta opción"
+                          onClick={() =>
+                            setForm((f) => {
+                              const rest = f.opciones.filter(
+                                (_, idx) => idx !== i
+                              );
+                              if (!rest.some((o) => o.esCorrecta)) {
+                                rest[0] = { ...rest[0], esCorrecta: true };
+                              }
+                              return { ...f, opciones: rest };
+                            })
+                          }
+                          className="w-8 h-8 rounded-lg bg-white/5 hover:bg-red-500/20 text-white/35 hover:text-red-400 text-xs font-bold cursor-pointer flex-shrink-0"
+                        >
+                          ✕
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-black uppercase text-white/40 mb-2 block">Dato Educativo (¿Sabías que...?)</label>
-                  <textarea value={form.dato} onChange={e => setForm(f => ({ ...f, dato: e.target.value }))} className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-sm focus:border-cyan-500 outline-none h-20" placeholder="Este río nace en..." />
+                  <label className="text-[10px] font-black uppercase text-white/40 mb-1.5 block">
+                    Dato Extra Educativo (aparece al responder)
+                  </label>
+                  <textarea
+                    value={form.datoExtra ?? ''}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, datoExtra: e.target.value }))
+                    }
+                    className="w-full bg-white/5 border border-white/10 rounded-xl p-3 text-sm focus:border-cyan-500 outline-none h-24"
+                    placeholder="Explicación educativa breve..."
+                  />
                 </div>
               </div>
 
-              <div className="flex gap-3 mt-8">
-                <button onClick={handleGuardar} className="flex-1 bg-cyan-500 hover:bg-cyan-600 text-white font-black py-4 rounded-2xl shadow-lg transition-all">💾 Guardar Misión</button>
-                <button onClick={() => setEditando(null)} className="px-6 bg-white/5 hover:bg-white/10 rounded-2xl font-bold transition-all">Cancelar</button>
+              <div className="flex gap-3 mt-7">
+                <button
+                  type="button"
+                  onClick={handleGuardarPregunta}
+                  className="flex-1 bg-cyan-500 hover:bg-cyan-600 text-white font-black py-3.5 rounded-2xl shadow-lg transition-all cursor-pointer"
+                >
+                  💾 Guardar en Módulo {moduloEnVista.numero}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditando(null)}
+                  className="px-5 bg-white/5 hover:bg-white/10 rounded-2xl font-bold transition-all cursor-pointer"
+                >
+                  Cancelar
+                </button>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
       </div>
 
-      {/* MODAL ELIMINAR PREGUNTA */}
-      {confirmDelete && (
+      {/* MODAL VACIAR MÓDULO */}
+      {confirmClearModulo && moduloEnVista && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-800 p-8 rounded-3xl border border-white/10 max-w-xs w-full text-center shadow-2xl">
-            <div className="text-5xl mb-4">🗑️</div>
-            <h3 className="text-xl font-black mb-2">¿Eliminar misión?</h3>
-            <p className="text-white/40 text-sm mb-6 font-bold uppercase tracking-widest">Esta acción no se puede deshacer</p>
+          <div className="bg-slate-800 p-7 rounded-3xl border border-white/10 max-w-sm w-full text-center shadow-2xl">
+            <div className="text-5xl mb-3">🗑️</div>
+            <h3 className="text-xl font-black mb-2">
+              ¿Vaciar {moduloEnVista.titulo}?
+            </h3>
+            <p className="text-white/60 text-xs mb-6 font-semibold leading-relaxed">
+              Se eliminarán las {preguntasDelModulo.length} preguntas de este
+              módulo para que puedas subir un Word nuevo o armarlas desde cero.
+              Los demás módulos no se modificarán.
+            </p>
             <div className="flex gap-3">
-              <button onClick={() => handleEliminar(confirmDelete)} className="flex-1 bg-red-500 hover:bg-red-600 py-3 rounded-xl font-black transition-all">Eliminar</button>
-              <button onClick={() => setConfirmDelete(null)} className="flex-1 bg-white/10 py-3 rounded-xl font-bold transition-all">Cancelar</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL ELIMINAR PARTICIPANTE */}
-      {confirmDeleteParticipacion && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm">
-          <div className="bg-slate-800 p-8 rounded-3xl border border-white/10 max-w-xs w-full text-center shadow-2xl">
-            <div className="text-5xl mb-4">🗑️</div>
-            <h3 className="text-xl font-black mb-2">¿Eliminar participante?</h3>
-            <p className="text-cyan-400 font-bold text-sm mb-1">"{confirmDeleteParticipacion.nombre}"</p>
-            <p className="text-white/40 text-[10px] font-bold uppercase tracking-wider mb-6">Puntaje: {confirmDeleteParticipacion.puntaje}/{confirmDeleteParticipacion.total}</p>
-            <p className="text-red-400 text-xs font-bold mb-6">Esta acción reajustará todas las estadísticas del panel.</p>
-            <div className="flex gap-3">
-              <button 
-                onClick={() => handleEliminarParticipacion(confirmDeleteParticipacion.id)} 
-                className="flex-1 bg-red-500 hover:bg-red-600 py-3 rounded-xl font-black transition-all"
+              <button
+                onClick={handleVaciarModuloActual}
+                className="flex-1 bg-red-500 hover:bg-red-600 py-3 rounded-xl font-black transition-all cursor-pointer"
               >
-                Eliminar
+                Sí, vaciar módulo
               </button>
-              <button 
-                onClick={() => setConfirmDeleteParticipacion(null)} 
-                className="flex-1 bg-white/10 py-3 rounded-xl font-bold transition-all"
+              <button
+                onClick={() => setConfirmClearModulo(false)}
+                className="flex-1 bg-white/10 py-3 rounded-xl font-bold transition-all cursor-pointer"
               >
                 Cancelar
               </button>
@@ -446,12 +1269,106 @@ export default function AdminPanel({ onVolver }) {
         </div>
       )}
 
-      {/* MODAL IMPORTACIÓN */}
+      {/* MODAL RESTAURAR BANCO SUGERIDO DEL MÓDULO */}
+      {confirmRestoreModulo && moduloEnVista && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-800 p-7 rounded-3xl border border-white/10 max-w-sm w-full text-center shadow-2xl">
+            <div className="text-5xl mb-3">🔄</div>
+            <h3 className="text-xl font-black mb-2">
+              ¿Cargar banco base de {moduloEnVista.titulo}?
+            </h3>
+            <p className="text-white/60 text-xs mb-6 font-semibold leading-relaxed">
+              Se reemplazarán las preguntas actuales de este módulo por las 15
+              preguntas educativas base de EPAS. Los demás módulos quedarán
+              intactos.
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={handleRestaurarModuloActual}
+                className="flex-1 bg-cyan-500 hover:bg-cyan-600 py-3 rounded-xl font-black transition-all cursor-pointer"
+              >
+                Cargar base EPAS
+              </button>
+              <button
+                onClick={() => setConfirmRestoreModulo(false)}
+                className="flex-1 bg-white/10 py-3 rounded-xl font-bold transition-all cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ELIMINAR PREGUNTA INDIVIDUAL */}
+      {confirmDelete && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-800 p-7 rounded-3xl border border-white/10 max-w-xs w-full text-center shadow-2xl">
+            <div className="text-5xl mb-3">🗑️</div>
+            <h3 className="text-xl font-black mb-2">¿Eliminar pregunta?</h3>
+            <p className="text-white/40 text-xs mb-6 font-bold uppercase tracking-widest">
+              Esta acción no se puede deshacer
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => handleEliminar(confirmDelete)}
+                className="flex-1 bg-red-500 hover:bg-red-600 py-3 rounded-xl font-black transition-all cursor-pointer"
+              >
+                Eliminar
+              </button>
+              <button
+                onClick={() => setConfirmDelete(null)}
+                className="flex-1 bg-white/10 py-3 rounded-xl font-bold transition-all cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ELIMINAR PARTICIPANTE */}
+      {confirmDeleteParticipacion && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-black/80 backdrop-blur-sm">
+          <div className="bg-slate-800 p-7 rounded-3xl border border-white/10 max-w-xs w-full text-center shadow-2xl">
+            <div className="text-5xl mb-3">🗑️</div>
+            <h3 className="text-xl font-black mb-2">¿Eliminar participante?</h3>
+            <p className="text-cyan-400 font-bold text-sm mb-1">
+              &quot;{confirmDeleteParticipacion.nombre}&quot;
+            </p>
+            <p className="text-white/40 text-[10px] font-bold uppercase tracking-wider mb-6">
+              Puntaje: {confirmDeleteParticipacion.puntaje}/
+              {confirmDeleteParticipacion.total}
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() =>
+                  handleEliminarParticipacion(confirmDeleteParticipacion.id)
+                }
+                className="flex-1 bg-red-500 hover:bg-red-600 py-3 rounded-xl font-black transition-all cursor-pointer"
+              >
+                Eliminar
+              </button>
+              <button
+                onClick={() => setConfirmDeleteParticipacion(null)}
+                className="flex-1 bg-white/10 py-3 rounded-xl font-bold transition-all cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL SUBIR WORD VINCULADO AL MÓDULO EN VISTA */}
       <AnimatePresence>
-        {showImport && (
-          <ImportModal 
-            onClose={() => setShowImport(false)} 
-            onImport={handleImportarMasivo} 
+        {showImport && moduloEnVista && (
+          <ImportModal
+            moduloInicial={moduloEnVista.id}
+            modulosDisponibles={modulos}
+            cantidadActualModulo={preguntasDelModulo.length}
+            onClose={() => setShowImport(false)}
+            onImport={handleImportarWordEnModulo}
           />
         )}
       </AnimatePresence>
@@ -459,7 +1376,14 @@ export default function AdminPanel({ onVolver }) {
       {/* TOAST */}
       <AnimatePresence>
         {toast && (
-          <motion.div initial={{ y: 50, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 50, opacity: 0 }} className={`fixed bottom-6 left-1/2 -translate-x-1/2 px-8 py-3 rounded-2xl font-black shadow-2xl z-[300] ${toast.tipo === 'error' ? 'bg-red-500' : 'bg-green-500'}`}>
+          <motion.div
+            initial={{ y: 50, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 50, opacity: 0 }}
+            className={`fixed bottom-6 left-1/2 -translate-x-1/2 px-8 py-3 rounded-2xl font-black shadow-2xl z-[300] ${
+              toast.tipo === 'error' ? 'bg-red-500' : 'bg-emerald-500'
+            }`}
+          >
             {toast.msg}
           </motion.div>
         )}

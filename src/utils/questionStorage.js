@@ -1,20 +1,276 @@
 import { supabase } from '../lib/supabase';
-import { PREGUNTAS as PREGUNTAS_DEFAULT } from '../data/questions';
+import {
+  PREGUNTAS as PREGUNTAS_DEFAULT,
+  MODULOS,
+  MODULO_DEFAULT,
+  MODULO_STORAGE_KEY,
+  PREGUNTAS_POR_PARTIDA,
+  getModulosConfigurados,
+  saveModuloMeta,
+} from '../data/questions';
 
-// Nombre de la clave para almacenamiento local de respaldo
-const LOCAL_STORAGE_KEY = 'mision_gota_preguntas';
+// Clave versionada para almacenamiento local de preguntas
+const LOCAL_STORAGE_KEY = 'mision_gota_preguntas_v2';
 
-// Helper para obtener preguntas locales
+const TEMAS_COMPAT = [
+  { name: 'Ríos y Geografía', emoji: '🏞️' },
+  { name: 'Cuidado en Casa', emoji: '🏠' },
+  { name: 'EPAS y Neuquén', emoji: '🏢' },
+  { name: 'Salud y Cuerpo', emoji: '🧠' },
+  { name: 'Curiosidades', emoji: '💧' },
+];
+
+// Prefijos embebidos en `dato` únicamente cuando una tabla legada de Supabase aún no posee columnas de módulo
+const MOD_TAG_REGEX = /^\[mod:([a-z0-9_]+)\]\s*/i;
+const MOD_META_TAG_REGEX = /^\[modmeta:(\{.*?\})\]\s*/i;
+
+function extraerModuloYDato(raw) {
+  let textoDato = String(raw.datoExtra ?? raw.dato ?? '');
+  let moduloExtraido = raw.modulo;
+
+  const match = textoDato.match(MOD_TAG_REGEX);
+  if (match) {
+    if (!moduloExtraido) {
+      moduloExtraido = match[1];
+    }
+    textoDato = textoDato.replace(MOD_TAG_REGEX, '');
+  }
+
+  const metaMatch = textoDato.match(MOD_META_TAG_REGEX);
+  if (metaMatch) {
+    try {
+      const metaParsed = JSON.parse(metaMatch[1]);
+      if (moduloExtraido && metaParsed && typeof metaParsed === 'object') {
+        saveModuloMeta(moduloExtraido, metaParsed);
+      }
+    } catch {
+      // ignorar metadata malformada
+    }
+    textoDato = textoDato.replace(MOD_META_TAG_REGEX, '');
+  }
+
+  return { moduloExtraido, textoDato };
+}
+
+// ── Persistencia del módulo seleccionado en localStorage ──
+export function getModuloGuardado() {
+  try {
+    const modulos = getModulosConfigurados();
+    const guardado = localStorage.getItem(MODULO_STORAGE_KEY);
+    const esValido = modulos.some((m) => m.id === guardado && m.habilitado);
+    if (esValido) return guardado;
+    return modulos.find((m) => m.habilitado)?.id || MODULO_DEFAULT;
+  } catch {
+    return MODULO_DEFAULT;
+  }
+}
+
+export function saveModuloGuardado(moduloId) {
+  const modulos = getModulosConfigurados();
+  const esValido = modulos.some((m) => m.id === moduloId && m.habilitado);
+  const finalId = esValido
+    ? moduloId
+    : modulos.find((m) => m.habilitado)?.id || MODULO_DEFAULT;
+  try {
+    localStorage.setItem(MODULO_STORAGE_KEY, finalId);
+  } catch (e) {
+    console.warn('No se pudo guardar el módulo en localStorage:', e);
+  }
+  return finalId;
+}
+
+// ── Normalizador universal de pregunta (compatible con esquema nuevo y legado/Supabase) ──
+export function normalizarPregunta(raw, idxFallback = 0) {
+  const temaFallback = TEMAS_COMPAT[idxFallback % TEMAS_COMPAT.length];
+  const { moduloExtraido, textoDato } = extraerModuloYDato(raw);
+
+  // Normalizar opciones a [{ texto, esCorrecta }]
+  const rawOpciones = Array.isArray(raw.opciones) ? raw.opciones : [];
+  const indiceCorrectaLegado =
+    typeof raw.correcta === 'number' ? raw.correcta : 0;
+
+  let opcionesNormalizadas = rawOpciones.map((op, idx) => {
+    if (op && typeof op === 'object' && 'texto' in op) {
+      return {
+        texto: String(op.texto ?? ''),
+        esCorrecta: Boolean(op.esCorrecta),
+      };
+    }
+    return {
+      texto: String(op ?? ''),
+      esCorrecta: idx === indiceCorrectaLegado,
+    };
+  });
+
+  // Garantizar que al menos una opción esté marcada como correcta
+  if (
+    opcionesNormalizadas.length > 0 &&
+    !opcionesNormalizadas.some((op) => op.esCorrecta)
+  ) {
+    const safeIdx =
+      indiceCorrectaLegado >= 0 &&
+      indiceCorrectaLegado < opcionesNormalizadas.length
+        ? indiceCorrectaLegado
+        : 0;
+    opcionesNormalizadas = opcionesNormalizadas.map((op, idx) => ({
+      ...op,
+      esCorrecta: idx === safeIdx,
+    }));
+  }
+
+  const idsConocidos = new Set(MODULOS.map((m) => m.id));
+  const moduloValido = idsConocidos.has(moduloExtraido)
+    ? moduloExtraido
+    : MODULO_DEFAULT;
+
+  return {
+    id: raw.id ?? Date.now() + idxFallback,
+    modulo: moduloValido,
+    emoji: raw.emoji || temaFallback.emoji,
+    tema: raw.tema || temaFallback.name,
+    pregunta: String(raw.pregunta ?? ''),
+    opciones: opcionesNormalizadas,
+    datoExtra: textoDato,
+    orden: typeof raw.orden === 'number' ? raw.orden : idxFallback,
+  };
+}
+
+// ── Algoritmo Fisher-Yates para mezcla aleatoria imparcial ──
+export function fisherYatesShuffle(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+// ── Filtra por módulo, mezcla con Fisher-Yates y selecciona hasta 10 preguntas sin repetir ──
+export function seleccionarPreguntasPartida(
+  bancoCompleto,
+  moduloId,
+  cantidad = PREGUNTAS_POR_PARTIDA
+) {
+  const fuente =
+    Array.isArray(bancoCompleto) && bancoCompleto.length > 0
+      ? bancoCompleto.map((p, i) => normalizarPregunta(p, i))
+      : PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
+
+  // Filtrar estrictamente por el módulo elegido
+  const delModulo = fuente.filter((p) => p.modulo === moduloId);
+
+  // Deduplicar por id y enunciado para garantizar preguntas sin repetir
+  const vistosId = new Set();
+  const vistosTexto = new Set();
+  const unicas = [];
+
+  for (const p of delModulo) {
+    const claveTexto = p.pregunta.trim().toLowerCase();
+    if (!claveTexto) continue;
+    if (!vistosId.has(p.id) && !vistosTexto.has(claveTexto)) {
+      vistosId.add(p.id);
+      vistosTexto.add(claveTexto);
+      unicas.push(p);
+    }
+  }
+
+  // Mezclar preguntas con Fisher-Yates y tomar hasta `cantidad` (10)
+  const seleccionadas = fisherYatesShuffle(unicas).slice(0, cantidad);
+
+  // Mezclar opciones salvo que alguna dependa del orden fijo ("Todas las anteriores", "A y B", etc.)
+  const DEPENDE_DE_ORDEN_REGEX =
+    /\b(?:todas|ninguna)\s+las\s+anteriores\b|\bambas\s+son\s+correctas\b|\b[a-c]\s+y\s+[b-d]\b/i;
+
+  return seleccionadas.map((p) => {
+    const mantenerOrden = p.opciones.some((o) =>
+      DEPENDE_DE_ORDEN_REGEX.test(o.texto)
+    );
+    return {
+      ...p,
+      opciones: mantenerOrden ? p.opciones : fisherYatesShuffle(p.opciones),
+    };
+  });
+}
+
+// Helper para obtener preguntas locales (respeta listas vacías si el admin vació el banco)
 const getLocales = () => {
-  const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
-  return saved ? JSON.parse(saved) : PREGUNTAS_DEFAULT;
+  try {
+    const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (saved !== null) {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed)) {
+        return parsed.map((p, i) => normalizarPregunta(p, i));
+      }
+    }
+  } catch (e) {
+    console.warn('Error leyendo cache local de preguntas:', e);
+  }
+  return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 };
 
 // Helper para guardar preguntas locales
 const saveLocales = (preguntas) => {
-  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(preguntas));
-  return preguntas;
+  const normalizadas = preguntas.map((p, i) => normalizarPregunta(p, i));
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalizadas));
+  } catch (e) {
+    console.warn('Error guardando preguntas en localStorage:', e);
+  }
+  return normalizadas;
 };
+
+// Serializador compatible si la tabla de Supabase aún usa columnas legadas (preserva `modulo` y metadata opcional vía tag en `dato`)
+function serializarParaSupabaseLegado(preguntaNorm, metaModuloOpcional = null) {
+  const idxCorrecta = Math.max(
+    0,
+    preguntaNorm.opciones.findIndex((o) => o.esCorrecta)
+  );
+  const metaPrefix = metaModuloOpcional
+    ? `[modmeta:${JSON.stringify(metaModuloOpcional)}] `
+    : '';
+  const datoConModulo =
+    `[mod:${preguntaNorm.modulo}] ${metaPrefix}${preguntaNorm.datoExtra || ''}`.trim();
+  return {
+    emoji: preguntaNorm.emoji,
+    tema: preguntaNorm.tema,
+    pregunta: preguntaNorm.pregunta,
+    opciones: preguntaNorm.opciones.map((o) => o.texto),
+    correcta: idxCorrecta,
+    dato: datoConModulo,
+    orden: preguntaNorm.orden ?? 0,
+  };
+}
+
+async function insertarLoteSupabase(
+  listaNormalizada,
+  ordenBase = 0,
+  metaModuloOpcional = null
+) {
+  if (!supabase || listaNormalizada.length === 0) return false;
+
+  const payloadNuevo = listaNormalizada.map((norm, idx) => ({
+    modulo: norm.modulo,
+    emoji: norm.emoji,
+    tema: norm.tema,
+    pregunta: norm.pregunta,
+    opciones: norm.opciones,
+    datoExtra: norm.datoExtra,
+    orden: ordenBase + idx,
+  }));
+
+  let { error } = await supabase.from('preguntas').insert(payloadNuevo);
+  if (error) {
+    const payloadLegado = listaNormalizada.map((norm, idx) => ({
+      ...serializarParaSupabaseLegado(
+        norm,
+        idx === 0 ? metaModuloOpcional : null
+      ),
+      orden: ordenBase + idx,
+    }));
+    ({ error } = await supabase.from('preguntas').insert(payloadLegado));
+  }
+  return !error;
+}
 
 // ── Obtener todas las preguntas ──
 export async function getPreguntas() {
@@ -26,50 +282,173 @@ export async function getPreguntas() {
       .select('*')
       .order('orden', { ascending: true });
 
-    if (error || !data || data.length === 0) {
-      console.warn('Usando respaldo local por error o base vacía');
+    if (error || !data) {
+      console.warn('Usando respaldo local por error en Supabase');
       return getLocales();
     }
-    return data;
-  } catch (e) {
+    if (data.length === 0) {
+      // Si el admin vació los módulos localmente, respetar estado; si es primera carga, usar locales
+      return getLocales();
+    }
+    const normalizadas = data.map((p, i) => normalizarPregunta(p, i));
+    saveLocales(normalizadas);
+    return normalizadas;
+  } catch {
     return getLocales();
   }
 }
 
-// ── Añadir pregunta ──
+// ── Añadir pregunta a un módulo ──
 export async function addPregunta(nueva) {
+  const normalizada = normalizarPregunta(nueva);
+
   if (supabase) {
     try {
-      const { data: actuales } = await supabase.from('preguntas').select('orden');
-      const maxOrden = actuales?.reduce((max, p) => Math.max(max, p.orden || 0), -1) ?? -1;
-      
-      const { error } = await supabase.from('preguntas').insert([{ 
-        ...nueva, 
-        orden: maxOrden + 1 
-      }]);
-      
-      if (!error) return getPreguntas();
-    } catch (e) { console.error(e); }
+      const { data: actuales } = await supabase
+        .from('preguntas')
+        .select('orden');
+      const maxOrden =
+        actuales?.reduce((max, p) => Math.max(max, p.orden || 0), -1) ?? -1;
+
+      const ok = await insertarLoteSupabase([normalizada], maxOrden + 1);
+      if (ok) return getPreguntas();
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   // Fallback Local
   const locales = getLocales();
-  const actualizada = [...locales, { ...nueva, id: Date.now(), orden: locales.length }];
+  const actualizada = [
+    ...locales,
+    { ...normalizada, id: Date.now() + Math.floor(Math.random() * 1000), orden: locales.length },
+  ];
   return saveLocales(actualizada);
+}
+
+// ── Importar / cargar lote de preguntas en un módulo específico (modo: 'agregar' | 'reemplazar') ──
+export async function importarPreguntasEnModulo(
+  moduloId,
+  nuevasPreguntas,
+  modo = 'agregar',
+  metaModuloOpcional = null
+) {
+  if (metaModuloOpcional) {
+    saveModuloMeta(moduloId, metaModuloOpcional);
+  }
+
+  const loteNormalizado = nuevasPreguntas.map((p, i) =>
+    normalizarPregunta({ ...p, modulo: moduloId }, i)
+  );
+
+  if (modo === 'reemplazar') {
+    await clearPreguntasModulo(moduloId);
+  }
+
+  if (supabase) {
+    try {
+      const { data: actuales } = await supabase
+        .from('preguntas')
+        .select('orden');
+      const maxOrden =
+        actuales?.reduce((max, p) => Math.max(max, p.orden || 0), -1) ?? -1;
+
+      const ok = await insertarLoteSupabase(
+        loteNormalizado,
+        maxOrden + 1,
+        metaModuloOpcional
+      );
+      if (ok) return getPreguntas();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  const locales = getLocales();
+  const base =
+    modo === 'reemplazar'
+      ? locales.filter((p) => p.modulo !== moduloId)
+      : locales;
+  const conIds = loteNormalizado.map((p, idx) => ({
+    ...p,
+    id: Date.now() + idx,
+    orden: base.length + idx,
+  }));
+  return saveLocales([...base, ...conIds]);
+}
+
+// ── Vaciar únicamente las preguntas de un módulo específico ──
+export async function clearPreguntasModulo(moduloId) {
+  const actuales = await getPreguntas();
+  const delModulo = actuales.filter((p) => p.modulo === moduloId);
+  const restantes = actuales.filter((p) => p.modulo !== moduloId);
+
+  if (supabase && delModulo.length > 0) {
+    try {
+      const idsSupabase = delModulo
+        .map((p) => p.id)
+        .filter((id) => typeof id === 'number' && id < 1000000000000);
+      if (idsSupabase.length > 0) {
+        await supabase.from('preguntas').delete().in('id', idsSupabase);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  return saveLocales(restantes);
+}
+
+// ── Restaurar preguntas base únicamente de un módulo específico ──
+export async function restaurarPreguntasModulo(moduloId) {
+  const baseModulo = PREGUNTAS_DEFAULT.filter((p) => p.modulo === moduloId);
+  return importarPreguntasEnModulo(moduloId, baseModulo, 'reemplazar');
 }
 
 // ── Actualizar pregunta ──
 export async function updatePregunta(id, cambios) {
-  if (supabase && typeof id === 'number' && id < 1000000000000) { // IDs de Supabase son bajos
+  const normalizada = normalizarPregunta({ ...cambios, id });
+
+  if (supabase && typeof id === 'number' && id < 1000000000000) {
     try {
-      const { error } = await supabase.from('preguntas').update(cambios).eq('id', id);
-      if (!error) return getPreguntas();
-    } catch (e) { console.error(e); }
+      const payloadNuevo = {
+        modulo: normalizada.modulo,
+        emoji: normalizada.emoji,
+        tema: normalizada.tema,
+        pregunta: normalizada.pregunta,
+        opciones: normalizada.opciones,
+        datoExtra: normalizada.datoExtra,
+      };
+
+      let { data: updatedRows, error } = await supabase
+        .from('preguntas')
+        .update(payloadNuevo)
+        .eq('id', id)
+        .select();
+
+      if (error) {
+        const fallbackPayload = serializarParaSupabaseLegado(normalizada);
+        delete fallbackPayload.orden;
+        ({ data: updatedRows, error } = await supabase
+          .from('preguntas')
+          .update(fallbackPayload)
+          .eq('id', id)
+          .select());
+      }
+
+      if (!error && updatedRows && updatedRows.length > 0) {
+        return getPreguntas();
+      }
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   // Fallback Local
   const locales = getLocales();
-  const actualizada = locales.map(p => p.id === id ? { ...p, ...cambios } : p);
+  const actualizada = locales.map((p) =>
+    p.id === id ? { ...normalizada, orden: p.orden } : p
+  );
   return saveLocales(actualizada);
 }
 
@@ -77,64 +456,94 @@ export async function updatePregunta(id, cambios) {
 export async function deletePregunta(id) {
   if (supabase && typeof id === 'number' && id < 1000000000000) {
     try {
-      const { error } = await supabase.from('preguntas').delete().eq('id', id);
-      if (!error) return getPreguntas();
-    } catch (e) { console.error(e); }
+      const { data: deletedRows, error } = await supabase
+        .from('preguntas')
+        .delete()
+        .eq('id', id)
+        .select();
+      if (!error && deletedRows && deletedRows.length > 0) {
+        const locales = getLocales().filter((p) => p.id !== id);
+        saveLocales(locales);
+        return getPreguntas();
+      }
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   // Fallback Local
   const locales = getLocales();
-  const actualizada = locales.filter(p => p.id !== id);
+  const actualizada = locales.filter((p) => p.id !== id);
   return saveLocales(actualizada);
 }
 
-// ── Reordenar pregunta ──
-export async function reorderPregunta(id, direccion) {
+// ── Reordenar pregunta dentro de su módulo ──
+export async function reorderPregunta(id, direccion, moduloId = null) {
   const preguntas = await getPreguntas();
-  const index = preguntas.findIndex(p => p.id === id);
-  if (index === -1) return preguntas;
+  const sublista = moduloId
+    ? preguntas.filter((p) => p.modulo === moduloId)
+    : preguntas;
+
+  const subIdx = sublista.findIndex((p) => p.id === id);
+  if (subIdx === -1) return preguntas;
+
+  const targetSubIdx = direccion === 'up' ? subIdx - 1 : subIdx + 1;
+  if (targetSubIdx < 0 || targetSubIdx >= sublista.length) return preguntas;
+
+  const idA = sublista[subIdx].id;
+  const idB = sublista[targetSubIdx].id;
+
+  const idxGlobalA = preguntas.findIndex((p) => p.id === idA);
+  const idxGlobalB = preguntas.findIndex((p) => p.id === idB);
 
   const nuevas = [...preguntas];
-  const targetIndex = direccion === 'up' ? index - 1 : index + 1;
+  [nuevas[idxGlobalA], nuevas[idxGlobalB]] = [
+    nuevas[idxGlobalB],
+    nuevas[idxGlobalA],
+  ];
 
-  if (targetIndex >= 0 && targetIndex < nuevas.length) {
-    [nuevas[index], nuevas[targetIndex]] = [nuevas[targetIndex], nuevas[index]];
-    
-    // Actualizamos el campo 'orden'
-    const final = nuevas.map((p, i) => ({ ...p, orden: i }));
+  const final = nuevas.map((p, i) => ({ ...p, orden: i }));
 
-    if (supabase) {
-      try {
-        // En un caso real haríamos un upsert, pero para simplificar y asegurar:
-        for (const p of final) {
-          if (typeof p.id === 'number' && p.id < 1000000000000) {
-            await supabase.from('preguntas').update({ orden: p.orden }).eq('id', p.id);
-          }
+  if (supabase) {
+    try {
+      for (const p of [final[idxGlobalA], final[idxGlobalB]]) {
+        if (typeof p.id === 'number' && p.id < 1000000000000) {
+          await supabase
+            .from('preguntas')
+            .update({ orden: p.orden })
+            .eq('id', p.id);
         }
-      } catch (e) { console.error(e); }
+      }
+    } catch (e) {
+      console.error(e);
     }
-    
-    return saveLocales(final);
   }
-  return preguntas;
+
+  return saveLocales(final);
 }
 
-// ── Restaurar predeterminadas ──
+// ── Restaurar todas las predeterminadas ──
 export async function resetPreguntas() {
   if (supabase) {
     try {
       await supabase.from('preguntas').delete().neq('id', 0);
-      const batch = PREGUNTAS_DEFAULT.map((p, i) => {
-        const { id, ...resto } = p;
-        return { ...resto, orden: i };
-      });
-      await supabase.from('preguntas').insert(batch);
-    } catch (e) { console.error(e); }
+      const normalizadas = PREGUNTAS_DEFAULT.map((p, i) =>
+        normalizarPregunta(p, i)
+      );
+      await insertarLoteSupabase(normalizadas, 0);
+    } catch (e) {
+      console.error(e);
+    }
   }
-  
-  localStorage.removeItem(LOCAL_STORAGE_KEY);
-  return PREGUNTAS_DEFAULT;
+
+  try {
+    localStorage.removeItem(LOCAL_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 }
+
 // ── Obtener estadísticas de participaciones ──
 export async function getEstadisticas() {
   if (!supabase) return { total: 0, promedio: 0, ranking: [], recientes: [] };
@@ -145,30 +554,26 @@ export async function getEstadisticas() {
       .select('*')
       .order('fecha', { ascending: false });
 
-    if (error) {
-      console.warn('La tabla de participaciones puede no existir aún:', error);
-      return { total: 0, promedio: 0, ranking: [], recientes: [] };
-    }
-
-    if (!data || data.length === 0) {
+    if (error || !data || data.length === 0) {
       return { total: 0, promedio: 0, ranking: [], recientes: [] };
     }
 
     const total = data.length;
-    const sumaPuntajes = data.reduce((acc, p) => acc + (p.puntaje / p.total), 0);
+    const sumaPuntajes = data.reduce((acc, p) => acc + p.puntaje / p.total, 0);
     const promedio = total > 0 ? Math.round((sumaPuntajes / total) * 100) : 0;
 
-    // Lógica de Ranking: Mejor puntaje, y en empate, menor tiempo
-    const ranking = [...data].sort((a, b) => {
-      if (b.puntaje !== a.puntaje) return b.puntaje - a.puntaje;
-      return (a.tiempo_total || 999) - (b.tiempo_total || 999);
-    }).slice(0, 10);
+    const ranking = [...data]
+      .sort((a, b) => {
+        if (b.puntaje !== a.puntaje) return b.puntaje - a.puntaje;
+        return (a.tiempo_total || 999) - (b.tiempo_total || 999);
+      })
+      .slice(0, 10);
 
     return {
       total,
       promedio,
       ranking,
-      recientes: data.slice(0, 50) 
+      recientes: data.slice(0, 50),
     };
   } catch (e) {
     console.error('Error al obtener estadísticas:', e);

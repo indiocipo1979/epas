@@ -10,7 +10,7 @@ import AdminPanel from './components/AdminPanel';
 // ── CONTROL DE MANTENIMIENTO EN PRODUCCIÓN ──
 // Cambiar a false para reactivar el sitio público en producción.
 // En modo de desarrollo local (npm run dev), la app siempre se verá normal.
-const EN_MANTENIMIENTO = true;
+const EN_MANTENIMIENTO = false;
 
 function App() {
   const mostrarMantenimiento = EN_MANTENIMIENTO && !import.meta.env.DEV;
@@ -105,29 +105,40 @@ function App() {
   if (vista === 'admin') {
     if (!autenticado) {
       return (
-        <div className="fixed inset-0 bg-[#1A3A6B] flex items-center justify-center p-6 z-[100] font-game">
-          <div className="bg-white rounded-3xl p-8 shadow-2xl max-w-sm w-full text-center">
-            <div className="text-4xl mb-4">🔐</div>
-            <h2 className="text-2xl font-black text-[#1A3A6B] mb-2">Acceso Restringido</h2>
-            <p className="text-gray-500 font-bold text-sm mb-6">Ingresá la clave de administrador</p>
-            <input
-              type="password"
-              placeholder="Clave..."
-              autoFocus
-              className="w-full p-4 bg-gray-100 rounded-xl border-2 border-transparent focus:border-[#29ABE2] outline-none text-center text-xl font-bold mb-4"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  if (e.target.value === ADMIN_PASSWORD) setAutenticado(true);
-                  else {
-                    alert('Clave incorrecta ❌');
-                    e.target.value = '';
-                  }
+        <div className="fixed inset-0 bg-[#1A3A6B] flex items-center justify-center p-4 sm:p-6 z-[100] font-game overflow-y-auto">
+          <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-2xl max-w-sm w-full text-center my-auto">
+            <div className="text-4xl mb-3">🔐</div>
+            <h2 className="text-xl sm:text-2xl font-black text-[#1A3A6B] mb-1.5">Acceso Restringido</h2>
+            <p className="text-gray-500 font-bold text-xs sm:text-sm mb-5">Ingresá la clave de administrador</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const input = e.currentTarget.elements.clave;
+                if (input.value === ADMIN_PASSWORD) {
+                  setAutenticado(true);
+                } else {
+                  alert('Clave incorrecta ❌');
+                  input.value = '';
                 }
               }}
-            />
+            >
+              <input
+                name="clave"
+                type="password"
+                placeholder="Clave..."
+                autoFocus
+                className="w-full p-3.5 bg-gray-100 rounded-xl border-2 border-transparent focus:border-[#29ABE2] outline-none text-center text-base sm:text-lg font-bold mb-3 text-slate-800"
+              />
+              <button
+                type="submit"
+                className="w-full py-3.5 mb-3 rounded-xl bg-[#1A3A6B] hover:bg-[#132c52] text-white font-black text-sm sm:text-base transition-colors cursor-pointer"
+              >
+                Ingresar al Panel
+              </button>
+            </form>
             <button
               onClick={irJuego}
-              className="text-gray-400 font-bold text-sm hover:text-gray-600 transition-colors"
+              className="py-2 px-4 text-gray-400 font-bold text-xs sm:text-sm hover:text-gray-600 transition-colors cursor-pointer"
             >
               Cancelar y Volver al Juego
             </button>

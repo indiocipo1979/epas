@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Roulette, { THEMES } from './Roulette';
 import QuestionCard from './QuestionCard';
@@ -9,7 +9,7 @@ import ConfettiEffect from './ConfettiEffect';
 import { MENSAJES_CORRECTA, MENSAJES_INCORRECTA } from '../data/questions';
 import useSound from 'use-sound';
 
-export default function RouletteGameMode({ preguntas, onGameEnd }) {
+export default function RouletteGameMode({ preguntas, moduloInfo, onGameEnd }) {
   const [step, setStep] = useState('spin'); // 'spin' | 'question'
   const [spinning, setSpinning] = useState(false);
   
@@ -32,19 +32,62 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
   const [playIncorrect] = useSound('/assets/sounds/incorrect.mp3', { volume: 0.8 });
   const [playSpin, { stop: stopSpin }] = useSound('/assets/sounds/roulette.mp3', { volume: 0.6 });
 
+  const handleRespuesta = useCallback(
+    (esCorrecta) => {
+      setTimerActive(false);
+      const esTiempoAgotado = esCorrecta === -1;
+      const isSuccess = esCorrecta === true;
+
+      if (isSuccess) {
+        setCorrectas((prev) => prev + 1);
+        setConfeti(true);
+        setTimeout(() => setConfeti(false), 3000);
+        playCorrect();
+      } else {
+        playIncorrect();
+      }
+
+      const mensajes = isSuccess ? MENSAJES_CORRECTA : MENSAJES_INCORRECTA;
+      let mensaje = mensajes[Math.floor(Math.random() * mensajes.length)];
+
+      if (esTiempoAgotado) {
+        mensaje = '¡Se acabó el tiempo! ⏱️ Tenés que ser más rápido.';
+      }
+
+      const opCorrecta = currentQuestion?.opciones?.find((o) =>
+        typeof o === 'object' ? o.esCorrecta : false
+      );
+
+      setFeedback({
+        visible: true,
+        esCorrecta: isSuccess,
+        mensaje,
+        dato: currentQuestion?.datoExtra ?? currentQuestion?.dato ?? '',
+        respuestaCorrecta: opCorrecta?.texto || '',
+      });
+    },
+    [currentQuestion, playCorrect, playIncorrect]
+  );
+
   // ── Lógica del Temporizador ──
   useEffect(() => {
-    let interval;
-    if (timerActive && timeLeft > 0 && step === 'question' && !feedback.visible) {
-      interval = setInterval(() => {
-        setTimeLeft(prev => prev - 1);
-      }, 1000);
-    } else if (timeLeft === 0 && timerActive && step === 'question' && !feedback.visible) {
-      setTimerActive(false);
-      handleRespuesta(-1);
+    if (!timerActive || timeLeft <= 0 || step !== 'question' || feedback.visible) {
+      return undefined;
     }
+
+    const interval = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          handleRespuesta(-1);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
     return () => clearInterval(interval);
-  }, [timerActive, timeLeft, step, feedback.visible]);
+  }, [timerActive, timeLeft, step, feedback.visible, handleRespuesta]);
 
   useEffect(() => {
     if (timerActive && timeLeft <= 5 && timeLeft > 0 && step === 'question' && !feedback.visible) {
@@ -53,26 +96,27 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
   }, [timeLeft, timerActive, step, feedback.visible, playTick]);
 
   const handleSpinEnd = (themeIndex) => {
-    stopSpin(); // Detener sonido de giro
+    stopSpin();
     const theme = THEMES[themeIndex];
     setCurrentTheme(theme);
-    
-    let preguntasTema = preguntasRestantes.filter(p => p.tema === theme.name);
-    
+
+    let preguntasTema = preguntasRestantes.filter((p) => p.tema === theme.name);
+
     if (preguntasTema.length === 0) {
       preguntasTema = preguntasRestantes;
     }
-    
+
     if (preguntasTema.length === 0) {
       onGameEnd(correctas, TOTAL_PREGUNTAS);
       return;
     }
 
-    const randomQ = preguntasTema[Math.floor(Math.random() * preguntasTema.length)];
-    
-    setPreguntasRestantes(prev => prev.filter(p => p.id !== randomQ.id));
+    const randomQ =
+      preguntasTema[Math.floor(Math.random() * preguntasTema.length)];
+
+    setPreguntasRestantes((prev) => prev.filter((p) => p.id !== randomQ.id));
     setCurrentQuestion(randomQ);
-    
+
     setTimeout(() => {
       setStep('question');
       setTimeLeft(15);
@@ -81,39 +125,9 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
     }, 2000);
   };
 
-  const handleRespuesta = (esCorrecta) => {
-    setTimerActive(false);
-    const esTiempoAgotado = esCorrecta === -1;
-    let isSuccess = esCorrecta === true;
-
-    if (isSuccess) {
-      setCorrectas(prev => prev + 1);
-      setConfeti(true);
-      setTimeout(() => setConfeti(false), 3000);
-      playCorrect();
-    } else {
-      playIncorrect();
-    }
-
-    const mensajes = isSuccess ? MENSAJES_CORRECTA : MENSAJES_INCORRECTA;
-    let mensaje = mensajes[Math.floor(Math.random() * mensajes.length)];
-    
-    if (esTiempoAgotado) {
-      mensaje = "¡Se acabó el tiempo! ⏱️ Tenés que ser más rápido.";
-    }
-
-    setFeedback({ 
-      visible: true, 
-      esCorrecta: isSuccess, 
-      mensaje, 
-      dato: currentQuestion.dato 
-    });
-  };
-
   const handleContinuar = () => {
     setFeedback(f => ({ ...f, visible: false }));
     setTimeout(() => {
-      const isSuccess = feedback.esCorrecta;
       const nuevasJugadas = jugadas + 1;
       setJugadas(nuevasJugadas);
       
@@ -139,6 +153,7 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
         esCorrecta={feedback.esCorrecta}
         mensaje={feedback.mensaje}
         dato={feedback.dato}
+        respuestaCorrecta={feedback.respuestaCorrecta}
         onContinuar={handleContinuar}
       />
       <motion.div
@@ -161,7 +176,7 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
           )}
         </AnimatePresence>
 
-        <div className="hidden md:flex flex-col items-center justify-center w-52 flex-shrink-0 p-4 gap-3">
+        <div className="hidden lg:flex flex-col items-center justify-center w-52 flex-shrink-0 p-4 gap-3">
 
           {/* ── Reloj grande sobre la gota (solo durante pregunta) ── */}
           {step === 'question' && (
@@ -204,8 +219,8 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
           </div>
         </div>
 
-        <div className="flex-1 flex flex-col p-4 md:p-6 min-w-0">
-          <div className="glass-card p-4 mb-4 flex-shrink-0 relative overflow-hidden">
+        <div className="flex-1 flex flex-col p-3 sm:p-4 md:p-6 min-w-0">
+          <div className="glass-card p-3 sm:p-4 mb-2.5 sm:mb-4 flex-shrink-0 relative overflow-hidden max-w-3xl w-full mx-auto">
             {step === 'question' && (
               <div className="absolute top-0 left-0 h-1.5 bg-white/10 w-full overflow-hidden">
                 <motion.div 
@@ -217,14 +232,21 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
               </div>
             )}
 
-            <div className="flex items-center justify-between mt-1 mb-2">
-              <span className="text-white font-black text-sm md:text-base">
-                📍 Tu Progreso ({jugadas + 1}/{TOTAL_PREGUNTAS})
-              </span>
+            <div className="flex items-center justify-between mt-1 mb-2 flex-wrap gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-white font-black text-sm md:text-base">
+                  📍 Tu Progreso ({jugadas + 1}/{TOTAL_PREGUNTAS})
+                </span>
+                {moduloInfo && (
+                  <span className="bg-white/20 border border-white/30 text-white px-2.5 py-0.5 rounded-full text-[11px] font-extrabold">
+                    {moduloInfo.icono} {moduloInfo.titulo}
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 {step === 'question' && (
                   <motion.div
-                    className={`md:hidden flex items-center gap-1 text-white px-3 py-1 rounded-xl font-black text-xs shadow-lg border ${
+                    className={`lg:hidden flex items-center gap-1 text-white px-3 py-1 rounded-xl font-black text-xs sm:text-sm shadow-lg border ${
                       timeLeft <= 3
                         ? 'bg-red-600 border-red-300'
                         : timeLeft <= 7
@@ -246,11 +268,11 @@ export default function RouletteGameMode({ preguntas, onGameEnd }) {
             <EnergyBar current={jugadas + 1} total={TOTAL_PREGUNTAS} />
           </div>
 
-          <div className="flex-1 flex flex-col items-center justify-center overflow-y-auto">
+          <div className="flex-1 flex flex-col overflow-y-auto">
             {step === 'spin' ? (
-              <div className="flex flex-col items-center justify-center h-full w-full relative">
-                <h2 className="text-white font-black text-3xl md:text-4xl mb-8 drop-shadow-md text-center">
-                  {currentTheme ? `¡${currentTheme.name} ${currentTheme.icon}!` : '¡Girá para elegir tema!'}
+              <div className="flex flex-col items-center justify-center my-auto w-full relative py-2">
+                <h2 className="text-white font-black text-xl sm:text-3xl md:text-4xl mb-3 sm:mb-5 drop-shadow-md text-center px-2">
+                  {currentTheme ? `¡${currentTheme.name} ${currentTheme.icon}!` : '¡Tocá la ruleta para girar!'}
                 </h2>
                 <Roulette 
                   onSpinEnd={handleSpinEnd} 

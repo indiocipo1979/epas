@@ -6,18 +6,26 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ─── Reset y Base ─── */
+/* ─── Reset y Base optimizados para Mobile & Tablet (100dvh + táctil) ─── */
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html, body, #root {
   width: 100%;
-  height: 100%;
+  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: 'Nunito', sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+button, a, input, select, textarea, [role="button"] {
+  touch-action: manipulation;
 }
 
 /* ─── Fondo dinámico EPAS (rota entre las 3 paletas del material) ─── */
@@ -135,5 +143,20 @@ body {
   transform: scale(0.97);
 }
 
-/* ─── Scrollbar oculto ─── */
-::-webkit-scrollbar { display: none; }
+/* ─── Scrollbar discreto y soporte de safe-area en dispositivos móviles ─── */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.25);
+  border-radius: 9999px;
+}
+
+.safe-pb-footer {
+  padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+}
+
+.safe-pt {
+  padding-top: calc(12px + env(safe-area-inset-top, 0px));
+}

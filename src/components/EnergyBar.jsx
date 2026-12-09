@@ -9,12 +9,12 @@ export default function EnergyBar({ current, total }) {
   const porcentaje = Math.round((current / total) * 100);
 
   return (
-    <div className="flex items-center gap-3 w-full">
+    <div className="flex items-center gap-2 sm:gap-3 w-full">
       {/* Ícono de gota */}
-      <span className="text-2xl">💧</span>
+      <span className="text-lg sm:text-2xl">💧</span>
 
       {/* Contenedor de la barra */}
-      <div className="flex-1 relative h-6 bg-blue-900/60 rounded-full border-2 border-cyan-400/50 overflow-hidden shadow-inner">
+      <div className="flex-1 relative h-4 sm:h-5 bg-blue-900/60 rounded-full border-2 border-cyan-400/50 overflow-hidden shadow-inner">
 
         {/* ── Relleno animado (agua) ── */}
         <motion.div
@@ -53,14 +53,14 @@ export default function EnergyBar({ current, total }) {
 
         {/* ── Texto de porcentaje centrado ── */}
         <div className="absolute inset-0 flex items-center justify-center">
-          <span className="text-xs font-black text-white drop-shadow-md">
-            {porcentaje}% 💦
+          <span className="text-[10px] sm:text-xs font-black text-white drop-shadow-md">
+            {porcentaje}%
           </span>
         </div>
       </div>
 
       {/* Contador numérico */}
-      <span className="text-sm font-bold text-cyan-300 whitespace-nowrap">
+      <span className="text-xs sm:text-sm font-black text-cyan-200 whitespace-nowrap">
         {current}/{total}
       </span>
     </div>
