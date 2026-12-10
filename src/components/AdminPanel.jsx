@@ -19,6 +19,7 @@ import {
   getModuloGuardado,
   saveModuloGuardado,
   normalizarPregunta,
+  tieneConexionNube,
 } from '../utils/questionStorage';
 import {
   PREGUNTAS as PREGUNTAS_DEFAULT,
@@ -413,8 +414,24 @@ export default function AdminPanel({ onVolver }) {
             </div>
           </div>
 
-          <div className="bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 px-3 py-1 rounded-full text-[11px] sm:text-xs font-black">
-            📚 {preguntas.length} total
+          <div className="flex items-center gap-2">
+            <div
+              title={
+                tieneConexionNube()
+                  ? 'Conectado a Supabase: los cambios se guardan en la nube para todos los dispositivos'
+                  : 'Sin .env de Supabase en este entorno: los cambios se guardan solo en el navegador local'
+              }
+              className={`px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black border ${
+                tieneConexionNube()
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {tieneConexionNube() ? '☁️ Nube activa' : '💻 Modo Local'}
+            </div>
+            <div className="bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 px-3 py-1 rounded-full text-[11px] sm:text-xs font-black">
+              📚 {preguntas.length} total
+            </div>
           </div>
         </div>
 
