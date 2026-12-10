@@ -9,6 +9,7 @@
 
 export const MODULO_DEFAULT = 'consumo_conciencia';
 export const MODULO_STORAGE_KEY = 'epas_trivia_modulo';
+export const MODULOS_SELECCIONADOS_STORAGE_KEY = 'epas_trivia_modulos_activos_v1';
 export const PREGUNTAS_POR_PARTIDA = 10;
 
 export const MODULOS = [
@@ -158,6 +159,32 @@ export function saveModuloMeta(moduloId, cambiosMeta) {
     console.warn('No se pudo guardar metadata del módulo:', e);
   }
   return getModulosConfigurados();
+}
+
+export function getModulosSeleccionadosByIds(moduloIds, listaModulos) {
+  const fuente = listaModulos || getModulosConfigurados();
+  const habilitados = fuente.filter((m) => m.habilitado);
+  const idsSet = new Set(Array.isArray(moduloIds) ? moduloIds : [moduloIds]);
+  const seleccionados = habilitados.filter((m) => idsSet.has(m.id));
+  if (seleccionados.length > 0) return seleccionados;
+  return habilitados.length > 0 ? [habilitados[0]] : [fuente[0]];
+}
+
+export function formatearResumenModulos(modulosActivos) {
+  if (!Array.isArray(modulosActivos) || modulosActivos.length === 0) {
+    return 'EPAS Neuquén';
+  }
+  if (modulosActivos.length === 1) {
+    const m = modulosActivos[0];
+    return `Módulo ${m.numero}: ${m.titulo}`;
+  }
+  const nums = modulosActivos.map((m) => m.numero);
+  const listaNums =
+    nums.length === 2
+      ? `${nums[0]} y ${nums[1]}`
+      : `${nums.slice(0, -1).join(', ')} y ${nums[nums.length - 1]}`;
+  const titulosCortos = modulosActivos.map((m) => m.titulo).join(' + ');
+  return `Módulos ${listaNums}: ${titulosCortos}`;
 }
 
 export function getModuloById(moduloId, listaModulos) {

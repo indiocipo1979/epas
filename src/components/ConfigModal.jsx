@@ -1,19 +1,65 @@
 // ─── ConfigModal.jsx ───
-// Modal de Configuración de la Trivia EPAS.
-// Optimizado para pantallas táctiles de celulares y tablets (vertical y horizontal).
+// Selector múltiple de Módulos Temáticos EPAS.
+// Permite activar 1, 2 o los 3 módulos simultáneamente según el jugador o grupo participante.
 
+import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { PREGUNTAS_POR_PARTIDA, getModulosConfigurados } from '../data/questions';
+import {
+  PREGUNTAS_POR_PARTIDA,
+  getModulosConfigurados,
+  limpiarTituloModulo,
+  limpiarSubtituloModulo,
+  limpiarExplicacionModulo,
+} from '../data/questions';
 
 export default function ConfigModal({
   abierto,
   onCerrar,
   modulos,
-  moduloSeleccionado,
-  onSeleccionarModulo,
+  modulosSeleccionados = [],
+  onCambiarModulos,
   conteoPorModulo = {},
 }) {
+  const [avisoMinimo, setAvisoMinimo] = useState(false);
   const listaModulos = modulos || getModulosConfigurados();
+
+  const idsDisponibles = listaModulos
+    .filter((m) => m.habilitado && (conteoPorModulo[m.id] ?? 0) > 0)
+    .map((m) => m.id);
+
+  const seleccionadosSet = new Set(modulosSeleccionados);
+  const todosSeleccionados =
+    idsDisponibles.length > 1 &&
+    idsDisponibles.every((id) => seleccionadosSet.has(id));
+
+  const totalPreguntasCombinadas = idsDisponibles
+    .filter((id) => seleccionadosSet.has(id))
+    .reduce((acc, id) => acc + (conteoPorModulo[id] ?? 0), 0);
+
+  const toggleModulo = (modId) => {
+    setAvisoMinimo(false);
+    if (seleccionadosSet.has(modId)) {
+      if (modulosSeleccionados.length <= 1) {
+        setAvisoMinimo(true);
+        return;
+      }
+      onCambiarModulos(modulosSeleccionados.filter((id) => id !== modId));
+    } else {
+      onCambiarModulos([...modulosSeleccionados, modId]);
+    }
+  };
+
+  const seleccionarSoloUno = (e, modId) => {
+    e.stopPropagation();
+    setAvisoMinimo(false);
+    onCambiarModulos([modId]);
+  };
+
+  const seleccionarTodosDisponibles = () => {
+    if (idsDisponibles.length === 0) return;
+    setAvisoMinimo(false);
+    onCambiarModulos(idsDisponibles);
+  };
 
   return (
     <AnimatePresence>
@@ -47,13 +93,14 @@ export default function ConfigModal({
             >
               <div className="min-w-0">
                 <div className="inline-flex items-center gap-1.5 bg-white/15 border border-white/25 px-2.5 py-0.5 rounded-full text-[10px] sm:text-[11px] font-black uppercase tracking-wider text-[#FFD700] mb-0.5">
-                  ⚙️ Configuración de Partida
+                  ⚙️ Selector de Módulos
                 </div>
                 <h2 className="text-xl sm:text-2xl md:text-3xl font-black text-white leading-tight">
-                  Módulos Temáticos EPAS
+                  Elegí qué módulos jugar
                 </h2>
-                <p className="text-white/85 text-xs sm:text-sm font-bold mt-0.5 leading-snug">
-                  Tocá el módulo deseado según el público participante.
+                <p className="text-white/90 text-xs sm:text-sm font-bold mt-0.5 leading-snug">
+                  Podés marcar <strong>1, 2 o los 3 módulos</strong> al mismo
+                  tiempo según el jugador.
                 </p>
               </div>
               <button
@@ -65,44 +112,100 @@ export default function ConfigModal({
               </button>
             </div>
 
-            {/* Lista de Módulos desplazable con buen espaciado táctil */}
+            {/* Barra rápida superior: resumen + botón Combinar todos */}
+            <div className="px-4 py-2.5 sm:px-6 bg-[#E8F5FD] border-b border-[#29ABE2]/25 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+              <span className="text-xs font-black text-[#1A3A6B]">
+                🎯 Activos: {modulosSeleccionados.length} de{' '}
+                {idsDisponibles.length || 1} disponibles (
+                {totalPreguntasCombinadas} preguntas en pool)
+              </span>
+
+              {idsDisponibles.length > 1 && (
+                <button
+                  type="button"
+                  onClick={seleccionarTodosDisponibles}
+                  disabled={todosSeleccionados}
+                  className={`px-3 py-1 rounded-full text-xs font-black transition-all ${
+                    todosSeleccionados
+                      ? 'bg-emerald-500 text-white cursor-default'
+                      : 'bg-[#1A3A6B] hover:bg-[#132c52] text-white cursor-pointer shadow-sm'
+                  }`}
+                >
+                  {todosSeleccionados
+                    ? '✓ Todos combinados'
+                    : `✨ Combinar los ${idsDisponibles.length} disponibles`}
+                </button>
+              )}
+            </div>
+
+            {avisoMinimo && (
+              <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-amber-800 text-xs font-extrabold text-center">
+                ℹ️ Debe quedar al menos 1 módulo seleccionado. Tocá otro módulo
+                si querés sumar o cambiar.
+              </div>
+            )}
+
+            {/* Lista de Módulos con casillas multi-selección */}
             <div className="p-3.5 sm:p-5 md:p-6 space-y-3 overflow-y-auto flex-1 bg-[#F4F9FF]">
               {listaModulos.map((mod) => {
-                const activo = moduloSeleccionado === mod.id;
+                const activo = seleccionadosSet.has(mod.id);
                 const totalBanco = conteoPorModulo[mod.id] ?? 0;
                 const disponible = mod.habilitado && totalBanco > 0;
+                const tituloLimpio =
+                  limpiarTituloModulo(mod.titulo) || mod.titulo;
+                const subtituloLimpio = limpiarSubtituloModulo(mod.publico);
+                const explicacionLimpia =
+                  limpiarExplicacionModulo(mod.descripcion) || mod.descripcion;
 
                 return (
-                  <motion.button
+                  <motion.div
                     key={mod.id}
-                    type="button"
-                    disabled={!disponible}
+                    role="checkbox"
+                    aria-checked={activo}
+                    tabIndex={disponible ? 0 : -1}
                     onClick={() => {
-                      if (disponible) {
-                        onSeleccionarModulo(mod.id);
+                      if (disponible) toggleModulo(mod.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (disponible && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        toggleModulo(mod.id);
                       }
                     }}
-                    whileTap={disponible ? { scale: 0.985 } : {}}
-                    className={`w-full text-left rounded-2xl p-3.5 sm:p-4 md:p-5 border-2 transition-all relative ${
+                    whileTap={disponible ? { scale: 0.99 } : {}}
+                    className={`w-full text-left rounded-2xl p-3.5 sm:p-4 md:p-5 border-2 transition-all relative select-none ${
                       !disponible
                         ? 'bg-slate-100 border-dashed border-slate-300 opacity-70 cursor-not-allowed'
                         : activo
-                          ? 'bg-white border-[#29ABE2] shadow-lg ring-4 ring-[#29ABE2]/20 cursor-pointer'
+                          ? 'bg-white border-emerald-500 shadow-lg ring-4 ring-emerald-500/15 cursor-pointer'
                           : 'bg-white border-slate-200 active:border-[#29ABE2] hover:border-[#1A3A6B]/40 shadow-sm cursor-pointer'
                     }`}
                   >
                     <div className="flex items-start gap-3 sm:gap-4">
-                      {/* Ícono del módulo */}
-                      <div
-                        className="w-11 h-11 sm:w-14 sm:h-14 rounded-2xl flex items-center justify-center text-2xl sm:text-3xl flex-shrink-0 shadow-md"
-                        style={{
-                          backgroundColor: disponible
-                            ? mod.badgeColor
-                            : '#94A3B8',
-                          color: '#FFFFFF',
-                        }}
-                      >
-                        {mod.icono}
+                      {/* Casilla visual + Ícono del módulo */}
+                      <div className="flex flex-col items-center gap-2 flex-shrink-0">
+                        <div
+                          className="w-11 h-11 sm:w-13 sm:h-13 rounded-2xl flex items-center justify-center text-2xl sm:text-3xl shadow-md"
+                          style={{
+                            backgroundColor: disponible
+                              ? mod.badgeColor
+                              : '#94A3B8',
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          {mod.icono}
+                        </div>
+                        {disponible && (
+                          <div
+                            className={`w-6 h-6 rounded-lg border-2 flex items-center justify-center text-xs font-black transition-colors ${
+                              activo
+                                ? 'bg-emerald-500 border-emerald-500 text-white'
+                                : 'bg-white border-slate-300 text-transparent'
+                            }`}
+                          >
+                            ✓
+                          </div>
+                        )}
                       </div>
 
                       {/* Contenido */}
@@ -120,66 +223,80 @@ export default function ConfigModal({
                               Módulo {mod.numero}
                             </span>
                             <h3 className="text-base sm:text-lg md:text-xl font-black text-[#1A3A6B] leading-tight">
-                              {mod.titulo}
+                              {tituloLimpio}
                             </h3>
                           </div>
 
-                          {/* Estado */}
-                          {!mod.habilitado ? (
-                            <span className="text-[10px] sm:text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600">
-                              Próximamente
-                            </span>
-                          ) : totalBanco === 0 ? (
-                            <span className="text-[10px] sm:text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700">
-                              Sin preguntas
-                            </span>
-                          ) : activo ? (
-                            <span className="text-[11px] sm:text-xs font-black uppercase px-2.5 py-1 rounded-full bg-emerald-500 text-white shadow-sm flex items-center gap-1">
-                              ✓ Activo
-                            </span>
-                          ) : (
-                            <span className="text-[11px] sm:text-xs font-extrabold px-2.5 py-1 rounded-full bg-[#29ABE2]/10 text-[#1A3A6B]">
-                              Elegir
-                            </span>
-                          )}
+                          {/* Estado / Acciones rápidas */}
+                          <div className="flex items-center gap-1.5">
+                            {!mod.habilitado ? (
+                              <span className="text-[10px] sm:text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-600">
+                                Próximamente
+                              </span>
+                            ) : totalBanco === 0 ? (
+                              <span className="text-[10px] sm:text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700">
+                                Sin preguntas
+                              </span>
+                            ) : activo ? (
+                              <>
+                                {modulosSeleccionados.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) =>
+                                      seleccionarSoloUno(e, mod.id)
+                                    }
+                                    className="text-[10px] sm:text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-[#1A3A6B] cursor-pointer"
+                                  >
+                                    Solo este
+                                  </button>
+                                )}
+                                <span className="text-[11px] sm:text-xs font-black uppercase px-2.5 py-1 rounded-full bg-emerald-500 text-white shadow-sm flex items-center gap-1">
+                                  ✓ Incluido
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-[11px] sm:text-xs font-extrabold px-2.5 py-1 rounded-full bg-[#29ABE2]/12 text-[#1A3A6B]">
+                                + Sumar
+                              </span>
+                            )}
+                          </div>
                         </div>
 
-                        {/* Público sugerido / Ejes */}
-                        {mod.publico && (
+                        {subtituloLimpio && (
                           <p className="text-[11px] sm:text-xs font-extrabold text-[#E5007D] mb-1 leading-snug">
-                            👥 {mod.publico}
+                            👥 {subtituloLimpio}
                           </p>
                         )}
 
-                        {/* Explicación del módulo */}
-                        {mod.descripcion && (
+                        {explicacionLimpia && (
                           <p className="text-xs sm:text-sm text-slate-600 font-semibold leading-relaxed">
-                            {mod.descripcion}
+                            {explicacionLimpia}
                           </p>
                         )}
 
-                        {/* Info de rotación */}
                         {disponible && (
                           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 sm:gap-2 text-[10px] sm:text-[11px] font-extrabold text-[#1A3A6B]/85">
                             <span className="bg-[#29ABE2]/12 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border border-[#29ABE2]/25">
                               📚 {totalBanco} en banco
                             </span>
-                            <span className="bg-[#FFD700]/25 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border border-[#F7941D]/30">
-                              🎲 {PREGUNTAS_POR_PARTIDA} al azar por partida
-                            </span>
                           </div>
                         )}
                       </div>
                     </div>
-                  </motion.button>
+                  </motion.div>
                 );
               })}
             </div>
 
-            {/* Footer del modal con safe-area */}
+            {/* Footer del modal */}
             <div className="px-4 py-3 sm:px-6 sm:py-4 bg-white border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2.5 flex-shrink-0 safe-pb-footer">
-              <p className="text-[11px] sm:text-xs font-bold text-slate-500 text-center sm:text-left">
-                💾 Tu elección queda guardada para las siguientes partidas.
+              <p className="text-[11px] sm:text-xs font-bold text-slate-600 text-center sm:text-left">
+                🎲 Se sortearán <strong>{PREGUNTAS_POR_PARTIDA} preguntas</strong>{' '}
+                repartidas entre{' '}
+                {modulosSeleccionados.length === 1
+                  ? 'el módulo elegido'
+                  : `los ${modulosSeleccionados.length} módulos marcados`}
+                .
               </p>
               <button
                 type="button"
@@ -190,7 +307,7 @@ export default function ConfigModal({
                     'linear-gradient(135deg, #1A3A6B 0%, #29ABE2 100%)',
                 }}
               >
-                ✓ Aplicar y Volver
+                ✓ Listo, Jugar ({modulosSeleccionados.length})
               </button>
             </div>
           </motion.div>

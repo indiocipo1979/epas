@@ -1,13 +1,14 @@
-import { supabase } from '../lib/supabase';
+import { supabase } from '../lib/supabase.js';
 import {
   PREGUNTAS as PREGUNTAS_DEFAULT,
   MODULOS,
   MODULO_DEFAULT,
   MODULO_STORAGE_KEY,
+  MODULOS_SELECCIONADOS_STORAGE_KEY,
   PREGUNTAS_POR_PARTIDA,
   getModulosConfigurados,
   saveModuloMeta,
-} from '../data/questions';
+} from '../data/questions.js';
 
 // Clave versionada para almacenamiento local de preguntas
 const LOCAL_STORAGE_KEY = 'mision_gota_preguntas_v2';
@@ -62,31 +63,78 @@ function extraerModuloYDato(raw) {
   return { moduloExtraido, temaExtraido, textoDato };
 }
 
-// ── Persistencia del módulo seleccionado en localStorage ──
-export function getModuloGuardado() {
+// ── Persistencia de 1, 2 o los 3 módulos seleccionados en localStorage ──
+export function getModulosGuardados(bancoOpcional = null) {
   try {
     const modulos = getModulosConfigurados();
-    const guardado = localStorage.getItem(MODULO_STORAGE_KEY);
-    const esValido = modulos.some((m) => m.id === guardado && m.habilitado);
-    if (esValido) return guardado;
-    return modulos.find((m) => m.habilitado)?.id || MODULO_DEFAULT;
+    const esElegible = (m) => {
+      if (!m.habilitado) return false;
+      if (Array.isArray(bancoOpcional) && bancoOpcional.length > 0) {
+        return bancoOpcional.some((p) => p.modulo === m.id);
+      }
+      return true;
+    };
+
+    const rawLista = localStorage.getItem(MODULOS_SELECCIONADOS_STORAGE_KEY);
+    if (rawLista) {
+      const parsed = JSON.parse(rawLista);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const validos = modulos
+          .filter((m) => parsed.includes(m.id) && esElegible(m))
+          .map((m) => m.id);
+        if (validos.length > 0) return validos;
+      }
+    }
+
+    // Retrocompatibilidad con clave individual previa
+    const individual = localStorage.getItem(MODULO_STORAGE_KEY);
+    if (individual) {
+      const modInd = modulos.find((m) => m.id === individual && esElegible(m));
+      if (modInd) return [modInd.id];
+    }
+
+    const primero = modulos.find(esElegible) || modulos.find((m) => m.habilitado);
+    return [primero?.id || MODULO_DEFAULT];
   } catch {
-    return MODULO_DEFAULT;
+    return [MODULO_DEFAULT];
   }
 }
 
-export function saveModuloGuardado(moduloId) {
+export function saveModulosGuardados(moduloIds) {
   const modulos = getModulosConfigurados();
-  const esValido = modulos.some((m) => m.id === moduloId && m.habilitado);
-  const finalId = esValido
-    ? moduloId
-    : modulos.find((m) => m.habilitado)?.id || MODULO_DEFAULT;
+  const habilitadosSet = new Set(
+    modulos.filter((m) => m.habilitado).map((m) => m.id)
+  );
+  const listaEntrada = Array.isArray(moduloIds) ? moduloIds : [moduloIds];
+  // Mantener orden oficial Módulo 1, 2, 3 y evitar duplicados
+  const ordenadosValidos = modulos
+    .map((m) => m.id)
+    .filter((id) => listaEntrada.includes(id) && habilitadosSet.has(id));
+
+  const finalIds =
+    ordenadosValidos.length > 0
+      ? ordenadosValidos
+      : [modulos.find((m) => m.habilitado)?.id || MODULO_DEFAULT];
+
   try {
-    localStorage.setItem(MODULO_STORAGE_KEY, finalId);
+    localStorage.setItem(
+      MODULOS_SELECCIONADOS_STORAGE_KEY,
+      JSON.stringify(finalIds)
+    );
+    localStorage.setItem(MODULO_STORAGE_KEY, finalIds[0]);
   } catch (e) {
-    console.warn('No se pudo guardar el módulo en localStorage:', e);
+    console.warn('No se pudieron guardar los módulos en localStorage:', e);
   }
-  return finalId;
+  return finalIds;
+}
+
+// Helpers de compatibilidad unitaria
+export function getModuloGuardado() {
+  return getModulosGuardados()[0] || MODULO_DEFAULT;
+}
+
+export function saveModuloGuardado(moduloId) {
+  return saveModulosGuardados([moduloId])[0];
 }
 
 // ── Normalizador universal de pregunta (compatible con esquema nuevo y legado/Supabase) ──
@@ -155,10 +203,10 @@ export function fisherYatesShuffle(items) {
   return arr;
 }
 
-// ── Filtra por módulo, mezcla con Fisher-Yates y selecciona hasta 10 preguntas sin repetir ──
+// ── Filtra por 1, 2 o 3 módulos, reparte equitativamente, mezcla con Fisher-Yates y selecciona 10 preguntas sin repetir ──
 export function seleccionarPreguntasPartida(
   bancoCompleto,
-  moduloId,
+  moduloIdsOrSingle,
   cantidad = PREGUNTAS_POR_PARTIDA
 ) {
   const fuente =
@@ -166,26 +214,59 @@ export function seleccionarPreguntasPartida(
       ? bancoCompleto.map((p, i) => normalizarPregunta(p, i))
       : PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 
-  // Filtrar estrictamente por el módulo elegido
-  const delModulo = fuente.filter((p) => p.modulo === moduloId);
+  const idsSolicitados = Array.isArray(moduloIdsOrSingle)
+    ? moduloIdsOrSingle
+    : [moduloIdsOrSingle || MODULO_DEFAULT];
 
-  // Deduplicar por id y enunciado para garantizar preguntas sin repetir
-  const vistosId = new Set();
-  const vistosTexto = new Set();
-  const unicas = [];
+  // Agrupar y deduplicar preguntas disponibles por cada módulo elegido
+  const vistosGlobalTexto = new Set();
+  const vistosGlobalId = new Set();
+  const bolsasPorModulo = [];
 
-  for (const p of delModulo) {
-    const claveTexto = p.pregunta.trim().toLowerCase();
-    if (!claveTexto) continue;
-    if (!vistosId.has(p.id) && !vistosTexto.has(claveTexto)) {
-      vistosId.add(p.id);
-      vistosTexto.add(claveTexto);
-      unicas.push(p);
+  for (const modId of idsSolicitados) {
+    const candidatas = fuente.filter((p) => p.modulo === modId);
+    const limpiasModulo = [];
+
+    for (const p of candidatas) {
+      const claveTexto = p.pregunta.trim().toLowerCase();
+      if (!claveTexto) continue;
+      if (!vistosGlobalId.has(p.id) && !vistosGlobalTexto.has(claveTexto)) {
+        vistosGlobalId.add(p.id);
+        vistosGlobalTexto.add(claveTexto);
+        limpiasModulo.push(p);
+      }
+    }
+
+    if (limpiasModulo.length > 0) {
+      bolsasPorModulo.push(fisherYatesShuffle(limpiasModulo));
     }
   }
 
-  // Mezclar preguntas con Fisher-Yates y tomar hasta `cantidad` (10)
-  const seleccionadas = fisherYatesShuffle(unicas).slice(0, cantidad);
+  if (bolsasPorModulo.length === 0) {
+    return [];
+  }
+
+  // Reparto equitativo entre los módulos seleccionados (ej. 5+5 si elige 2 módulos, o 4+3+3 si elige los 3)
+  // Si algún módulo tiene menos preguntas que su cuota, completa con los restantes módulos seleccionados.
+  const ordenBolsas = fisherYatesShuffle(bolsasPorModulo);
+  const cursores = ordenBolsas.map(() => 0);
+  const elegidas = [];
+
+  while (elegidas.length < cantidad) {
+    let agregoEnRonda = false;
+    for (let b = 0; b < ordenBolsas.length && elegidas.length < cantidad; b += 1) {
+      const bolsa = ordenBolsas[b];
+      if (cursores[b] < bolsa.length) {
+        elegidas.push(bolsa[cursores[b]]);
+        cursores[b] += 1;
+        agregoEnRonda = true;
+      }
+    }
+    if (!agregoEnRonda) break;
+  }
+
+  // Mezcla final Fisher-Yates para que el orden de aparición entre módulos también sea 100% aleatorio
+  const seleccionadas = fisherYatesShuffle(elegidas);
 
   // Mezclar opciones salvo que alguna dependa del orden fijo ("Todas las anteriores", "A y B", etc.)
   const DEPENDE_DE_ORDEN_REGEX =

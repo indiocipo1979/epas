@@ -113,6 +113,7 @@ export default function ResultScreen({
   correctas,
   total,
   moduloInfo,
+  resumenModulos,
   onReiniciar,
 }) {
   const [descargando, setDescargando] = useState(false);
@@ -154,9 +155,11 @@ export default function ResultScreen({
   };
 
   const rol = getRolEquipo();
-  const moduloTexto = moduloInfo
-    ? `Módulo ${moduloInfo.numero}: ${moduloInfo.titulo}`
-    : 'EPAS Neuquén';
+  const moduloTexto =
+    resumenModulos ||
+    (moduloInfo
+      ? `Módulo ${moduloInfo.numero}: ${moduloInfo.titulo}`
+      : 'EPAS Neuquén');
 
   const handleDownloadPDF = async () => {
     if (descargando) return;

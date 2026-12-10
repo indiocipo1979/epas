@@ -16,8 +16,9 @@ import {
   restaurarPreguntasModulo,
   getEstadisticas,
   deleteParticipacion,
+  getModulosGuardados,
+  saveModulosGuardados,
   getModuloGuardado,
-  saveModuloGuardado,
   normalizarPregunta,
   tieneConexionNube,
 } from '../utils/questionStorage';
@@ -53,8 +54,8 @@ export default function AdminPanel({ onVolver }) {
   const [modulos, setModulos] = useState(() => getModulosConfigurados());
   // Pestaña activa: id del módulo ('consumo_conciencia' | 'institucional_epas' | 'modulo_3') o 'stats'
   const [activeTab, setActiveTab] = useState(() => getModuloGuardado());
-  const [moduloActivoJuego, setModuloActivoJuego] = useState(() =>
-    getModuloGuardado()
+  const [modulosActivosJuego, setModulosActivosJuego] = useState(() =>
+    getModulosGuardados()
   );
 
   const [preguntas, setPreguntas] = useState([]);
@@ -165,15 +166,35 @@ export default function AdminPanel({ onVolver }) {
     setEditandoMetaModulo(false);
   };
 
-  const handleSeleccionarModuloJuego = (modId) => {
+  const handleToggleModuloJuego = (modId) => {
     const mod = modulos.find((m) => m.id === modId);
     if (!mod?.habilitado) {
-      showToast('Activá primero este módulo para seleccionarlo en la Trivia', 'error');
+      showToast(
+        'Activá primero este módulo para incluirlo en la Trivia',
+        'error'
+      );
       return;
     }
-    const guardado = saveModuloGuardado(modId);
-    setModuloActivoJuego(guardado);
-    showToast(`✅ "${mod.titulo}" quedó seleccionado para la Trivia`);
+    const yaIncluido = modulosActivosJuego.includes(modId);
+    let nuevaLista;
+    if (yaIncluido) {
+      if (modulosActivosJuego.length <= 1) {
+        return showToast(
+          'Debe quedar al menos 1 módulo seleccionado para jugar',
+          'error'
+        );
+      }
+      nuevaLista = modulosActivosJuego.filter((id) => id !== modId);
+    } else {
+      nuevaLista = [...modulosActivosJuego, modId];
+    }
+    const guardados = saveModulosGuardados(nuevaLista);
+    setModulosActivosJuego(guardados);
+    showToast(
+      yaIncluido
+        ? `➖ "${mod.titulo}" quitado de la selección activa`
+        : `✅ "${mod.titulo}" incluido para jugar`
+    );
   };
 
   // ── Edición de datos del módulo (nombre, público, descripción, habilitado) ──
@@ -211,12 +232,17 @@ export default function AdminPanel({ onVolver }) {
     });
     setModulos(actualizados);
 
-    // Si deshabilitaron el que estaba activo en la trivia, reasignar al primer habilitado
-    if (!metaForm.habilitado && moduloActivoJuego === moduloEnVista.id) {
-      const nuevoActivo = saveModuloGuardado(
-        actualizados.find((m) => m.habilitado)?.id || MODULO_DEFAULT
+    // Si deshabilitaron un módulo que estaba seleccionado en la trivia, quitarlo de la selección activa
+    if (!metaForm.habilitado && modulosActivosJuego.includes(moduloEnVista.id)) {
+      const restantes = modulosActivosJuego.filter(
+        (id) => id !== moduloEnVista.id
       );
-      setModuloActivoJuego(nuevoActivo);
+      const nuevosActivos = saveModulosGuardados(
+        restantes.length > 0
+          ? restantes
+          : [actualizados.find((m) => m.habilitado)?.id || MODULO_DEFAULT]
+      );
+      setModulosActivosJuego(nuevosActivos);
     }
 
     setEditandoMetaModulo(false);
@@ -236,11 +262,16 @@ export default function AdminPanel({ onVolver }) {
       habilitado: nuevoEstado,
     });
     setModulos(actualizados);
-    if (!nuevoEstado && moduloActivoJuego === moduloEnVista.id) {
-      const fallback = saveModuloGuardado(
-        actualizados.find((m) => m.habilitado)?.id || MODULO_DEFAULT
+    if (!nuevoEstado && modulosActivosJuego.includes(moduloEnVista.id)) {
+      const restantes = modulosActivosJuego.filter(
+        (id) => id !== moduloEnVista.id
       );
-      setModuloActivoJuego(fallback);
+      const fallback = saveModulosGuardados(
+        restantes.length > 0
+          ? restantes
+          : [actualizados.find((m) => m.habilitado)?.id || MODULO_DEFAULT]
+      );
+      setModulosActivosJuego(fallback);
     }
     showToast(
       nuevoEstado
@@ -440,7 +471,7 @@ export default function AdminPanel({ onVolver }) {
           {modulos.map((mod) => {
             const count = preguntas.filter((p) => p.modulo === mod.id).length;
             const isTabActiva = activeTab === mod.id;
-            const esActivoEnJuego = moduloActivoJuego === mod.id;
+            const esActivoEnJuego = modulosActivosJuego.includes(mod.id);
 
             return (
               <button
@@ -523,9 +554,9 @@ export default function AdminPanel({ onVolver }) {
                             Oculto / En preparación
                           </span>
                         )}
-                        {moduloActivoJuego === moduloEnVista.id && (
+                        {modulosActivosJuego.includes(moduloEnVista.id) && (
                           <span className="text-[11px] font-black uppercase px-2.5 py-0.5 rounded-full bg-cyan-500 text-slate-950">
-                            ✓ Activo en este dispositivo
+                            ✓ Incluido en selección activa
                           </span>
                         )}
                       </div>
@@ -565,18 +596,23 @@ export default function AdminPanel({ onVolver }) {
                         : '✅ Habilitar módulo en Trivia'}
                     </button>
 
-                    {moduloEnVista.habilitado &&
-                      moduloActivoJuego !== moduloEnVista.id && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleSeleccionarModuloJuego(moduloEnVista.id)
-                          }
-                          className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-xs font-black text-white transition-all cursor-pointer"
-                        >
-                          🎯 Seleccionar para jugar
-                        </button>
-                      )}
+                    {moduloEnVista.habilitado && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleModuloJuego(moduloEnVista.id)
+                        }
+                        className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                          modulosActivosJuego.includes(moduloEnVista.id)
+                            ? 'bg-cyan-500/20 border border-cyan-400 text-cyan-300 hover:bg-cyan-500/30'
+                            : 'bg-cyan-500 hover:bg-cyan-600 text-white'
+                        }`}
+                      >
+                        {modulosActivosJuego.includes(moduloEnVista.id)
+                          ? '✓ Incluido para jugar'
+                          : '🎯 Incluir para jugar'}
+                      </button>
+                    )}
                   </div>
                 </div>
 

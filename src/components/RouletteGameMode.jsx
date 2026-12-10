@@ -9,7 +9,12 @@ import ConfettiEffect from './ConfettiEffect';
 import { MENSAJES_CORRECTA, MENSAJES_INCORRECTA } from '../data/questions';
 import useSound from 'use-sound';
 
-export default function RouletteGameMode({ preguntas, moduloInfo, onGameEnd }) {
+export default function RouletteGameMode({
+  preguntas,
+  moduloInfo,
+  etiquetaModulos,
+  onGameEnd,
+}) {
   const [step, setStep] = useState('spin'); // 'spin' | 'question'
   const [spinning, setSpinning] = useState(false);
   
@@ -237,9 +242,9 @@ export default function RouletteGameMode({ preguntas, moduloInfo, onGameEnd }) {
                 <span className="text-white font-black text-sm md:text-base">
                   📍 Tu Progreso ({jugadas + 1}/{TOTAL_PREGUNTAS})
                 </span>
-                {moduloInfo && (
-                  <span className="bg-white/20 border border-white/30 text-white px-2.5 py-0.5 rounded-full text-[11px] font-extrabold">
-                    {moduloInfo.icono} {moduloInfo.titulo}
+                {(etiquetaModulos || moduloInfo) && (
+                  <span className="bg-white/20 border border-white/30 text-white px-2.5 py-0.5 rounded-full text-[11px] font-extrabold truncate max-w-[200px] sm:max-w-xs">
+                    {etiquetaModulos || `${moduloInfo.icono} ${moduloInfo.titulo}`}
                   </span>
                 )}
               </div>

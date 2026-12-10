@@ -19,15 +19,16 @@ import {
   MENSAJES_INCORRECTA,
   PREGUNTAS as PREGUNTAS_DEFAULT,
   PREGUNTAS_POR_PARTIDA,
-  getModuloById,
+  getModulosSeleccionadosByIds,
+  formatearResumenModulos,
   getModulosConfigurados,
   limpiarTituloModulo,
   limpiarExplicacionModulo,
 } from '../data/questions';
 import {
   getPreguntas,
-  getModuloGuardado,
-  saveModuloGuardado,
+  getModulosGuardados,
+  saveModulosGuardados,
   seleccionarPreguntasPartida,
 } from '../utils/questionStorage';
 import { supabase } from '../lib/supabase';
@@ -198,18 +199,18 @@ function InstitutionalFooter({ onAdmin, onOpenConfig, mostrarConfig }) {
 }
 
 export default function GameContainer({ onAdmin }) {
-  // ── Estado de módulo y banco de preguntas ──
+  // ── Estado de módulos seleccionados (1, 2 o los 3) y banco de preguntas ──
   const [modulosConfig, setModulosConfig] = useState(() =>
     getModulosConfigurados()
   );
-  const [moduloSeleccionado, setModuloSeleccionado] = useState(() =>
-    getModuloGuardado()
+  const [modulosSeleccionados, setModulosSeleccionados] = useState(() =>
+    getModulosGuardados()
   );
   const [bancoPreguntas, setBancoPreguntas] = useState(PREGUNTAS_DEFAULT);
   const [preguntas, setPreguntas] = useState(() =>
     seleccionarPreguntasPartida(
       PREGUNTAS_DEFAULT,
-      getModuloGuardado(),
+      getModulosGuardados(),
       PREGUNTAS_POR_PARTIDA
     )
   );
@@ -236,15 +237,33 @@ export default function GameContainer({ onAdmin }) {
   const [timerActive, setTimerActive] = useState(false);
   const [timestampInicio, setTimestampInicio] = useState(null);
 
-  const moduloActual = useMemo(() => {
-    const base = getModuloById(moduloSeleccionado, modulosConfig);
-    return {
+  const modulosActivos = useMemo(() => {
+    const lista = getModulosSeleccionadosByIds(
+      modulosSeleccionados,
+      modulosConfig
+    );
+    return lista.map((base) => ({
       ...base,
       titulo: limpiarTituloModulo(base.titulo) || base.titulo,
       descripcion:
         limpiarExplicacionModulo(base.descripcion) || base.descripcion,
-    };
-  }, [moduloSeleccionado, modulosConfig]);
+    }));
+  }, [modulosSeleccionados, modulosConfig]);
+
+  const resumenModulosTexto = useMemo(
+    () => formatearResumenModulos(modulosActivos),
+    [modulosActivos]
+  );
+
+  const etiquetaCortaHud = useMemo(() => {
+    if (modulosActivos.length === 1) {
+      const m = modulosActivos[0];
+      return `${m.icono} M${m.numero}: ${m.titulo}`;
+    }
+    const iconos = modulosActivos.map((m) => m.icono).join('');
+    const nums = modulosActivos.map((m) => `M${m.numero}`).join(' + ');
+    return `${iconos} ${nums}`;
+  }, [modulosActivos]);
 
   // Conteo de preguntas disponibles por módulo para mostrar en Configuración
   const conteoPorModulo = useMemo(() => {
@@ -254,6 +273,14 @@ export default function GameContainer({ onAdmin }) {
     }
     return mapa;
   }, [bancoPreguntas, modulosConfig]);
+
+  const modulosElegiblesInicio = useMemo(
+    () =>
+      modulosConfig.filter(
+        (m) => m.habilitado && (conteoPorModulo[m.id] ?? 0) > 0
+      ),
+    [modulosConfig, conteoPorModulo]
+  );
 
   // ── Sonidos ──
   const [playCorrect] = useSound('/assets/sounds/correct.mp3', { volume: 0.7 });
@@ -274,10 +301,10 @@ export default function GameContainer({ onAdmin }) {
         if (!data || data.length === 0) data = [...PREGUNTAS_DEFAULT];
         setBancoPreguntas(data);
         setModulosConfig(getModulosConfigurados());
-        const modActual = getModuloGuardado();
-        setModuloSeleccionado(modActual);
+        const modsGuardados = getModulosGuardados(data);
+        setModulosSeleccionados(modsGuardados);
         setPreguntas(
-          seleccionarPreguntasPartida(data, modActual, PREGUNTAS_POR_PARTIDA)
+          seleccionarPreguntasPartida(data, modsGuardados, PREGUNTAS_POR_PARTIDA)
         );
       } catch (e) {
         console.error('Fallo carga:', e);
@@ -285,7 +312,7 @@ export default function GameContainer({ onAdmin }) {
         setPreguntas(
           seleccionarPreguntasPartida(
             PREGUNTAS_DEFAULT,
-            getModuloGuardado(),
+            getModulosGuardados(PREGUNTAS_DEFAULT),
             PREGUNTAS_POR_PARTIDA
           )
         );
@@ -320,17 +347,27 @@ export default function GameContainer({ onAdmin }) {
     return () => clearTimeout(timer);
   }, []);
 
-  // ── Cambiar módulo desde Configuración y persistir en localStorage ──
-  const handleSeleccionarModulo = (nuevoModuloId) => {
-    const guardado = saveModuloGuardado(nuevoModuloId);
-    setModuloSeleccionado(guardado);
+  // ── Cambiar 1, 2 o los 3 módulos seleccionados y persistir en localStorage ──
+  const handleCambiarModulos = (nuevosIds) => {
+    const guardados = saveModulosGuardados(nuevosIds);
+    setModulosSeleccionados(guardados);
     setPreguntas(
       seleccionarPreguntasPartida(
         bancoPreguntas,
-        guardado,
+        guardados,
         PREGUNTAS_POR_PARTIDA
       )
     );
+  };
+
+  const toggleModuloRapidoInicio = (modId) => {
+    const yaEsta = modulosSeleccionados.includes(modId);
+    if (yaEsta) {
+      if (modulosSeleccionados.length <= 1) return; // mantener siempre al menos 1
+      handleCambiarModulos(modulosSeleccionados.filter((id) => id !== modId));
+    } else {
+      handleCambiarModulos([...modulosSeleccionados, modId]);
+    }
   };
 
   // ── Preparar un mazo fresco de 10 preguntas sin repetir al iniciar partida ──
@@ -343,12 +380,12 @@ export default function GameContainer({ onAdmin }) {
     setErrorNombre(false);
     const mazoPartida = seleccionarPreguntasPartida(
       bancoPreguntas,
-      moduloSeleccionado,
+      modulosSeleccionados,
       PREGUNTAS_POR_PARTIDA
     );
     if (mazoPartida.length === 0) {
       alert(
-        `El módulo "${moduloActual.titulo}" aún no tiene preguntas cargadas. Elegí otro módulo en Configuración o cargá preguntas desde el Panel de Administración.`
+        'Los módulos seleccionados aún no tienen preguntas cargadas. Elegí otro módulo en Configuración o cargá preguntas desde el Panel de Administración.'
       );
       return;
     }
@@ -374,7 +411,7 @@ export default function GameContainer({ onAdmin }) {
       ? preguntas
       : seleccionarPreguntasPartida(
           PREGUNTAS_DEFAULT,
-          moduloSeleccionado,
+          modulosSeleccionados,
           PREGUNTAS_POR_PARTIDA
         );
   const preguntaActual = qList[indicePregunta] || qList[0];
@@ -535,7 +572,7 @@ export default function GameContainer({ onAdmin }) {
     setPreguntas(
       seleccionarPreguntasPartida(
         bancoActualizado,
-        moduloSeleccionado,
+        modulosSeleccionados,
         PREGUNTAS_POR_PARTIDA
       )
     );
@@ -587,13 +624,13 @@ export default function GameContainer({ onAdmin }) {
       {/* ── Confeti ── */}
       <ConfettiEffect activo={confeti} />
 
-      {/* ── Modal de Configuración de Módulos ── */}
+      {/* ── Modal de Configuración Multi-Módulo ── */}
       <ConfigModal
         abierto={configAbierta}
         onCerrar={() => setConfigAbierta(false)}
         modulos={modulosConfig}
-        moduloSeleccionado={moduloSeleccionado}
-        onSeleccionarModulo={handleSeleccionarModulo}
+        modulosSeleccionados={modulosSeleccionados}
+        onCambiarModulos={handleCambiarModulos}
         conteoPorModulo={conteoPorModulo}
       />
 
@@ -656,9 +693,71 @@ export default function GameContainer({ onAdmin }) {
                   </div>
                 </motion.div>
 
-                {/* ── ÚNICAMENTE EL MÓDULO Y LO QUE REPRESENTA ── */}
+                {/* ── SELECTOR RÁPIDO TÁCTIL DE MÓDULOS (1, 2 o los 3) ── */}
+                {modulosElegiblesInicio.length > 1 && (
+                  <motion.div
+                    className="w-full mb-2.5"
+                    initial={{ y: 10, opacity: 0 }}
+                    animate={{ y: 0, opacity: 1 }}
+                    transition={{ delay: 0.16 }}
+                  >
+                    <p className="text-center text-white/95 font-extrabold text-[11px] sm:text-xs mb-1.5 drop-shadow">
+                      🎯 Elegí 1, 2 o todos los módulos para esta partida:
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+                      {modulosElegiblesInicio.map((mod) => {
+                        const marcado = modulosSeleccionados.includes(mod.id);
+                        return (
+                          <button
+                            key={mod.id}
+                            type="button"
+                            onClick={() => toggleModuloRapidoInicio(mod.id)}
+                            className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-black flex items-center gap-1.5 border-2 transition-all cursor-pointer shadow-md ${
+                              marcado
+                                ? 'bg-[#1A3A6B] border-[#FFD700] text-white scale-[1.02]'
+                                : 'bg-white/20 border-white/40 text-white/85 hover:bg-white/30'
+                            }`}
+                          >
+                            <span
+                              className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black ${
+                                marcado
+                                  ? 'bg-[#FFD700] text-[#1A3A6B]'
+                                  : 'bg-white/25 text-transparent'
+                              }`}
+                            >
+                              ✓
+                            </span>
+                            <span>{mod.icono}</span>
+                            <span>Módulo {mod.numero}</span>
+                          </button>
+                        );
+                      })}
+
+                      {modulosElegiblesInicio.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCambiarModulos(
+                              modulosElegiblesInicio.map((m) => m.id)
+                            )
+                          }
+                          className={`min-h-[38px] px-3 py-1.5 rounded-full text-xs font-black border-2 transition-all cursor-pointer shadow-md ${
+                            modulosSeleccionados.length ===
+                            modulosElegiblesInicio.length
+                              ? 'bg-emerald-500 border-white text-white'
+                              : 'bg-white/20 border-white/40 text-white hover:bg-white/30'
+                          }`}
+                        >
+                          ✨ Todos ({modulosElegiblesInicio.length})
+                        </button>
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+
+                {/* ── MÓDULO(S) SELECCIONADO(S) Y LO QUE REPRESENTA(N) ── */}
                 <motion.div
-                  className="w-full mb-3.5 sm:mb-4"
+                  className="w-full mb-3 sm:mb-3.5"
                   initial={{ y: 12, opacity: 0 }}
                   animate={{ y: 0, opacity: 1 }}
                   transition={{ delay: 0.2 }}
@@ -673,21 +772,44 @@ export default function GameContainer({ onAdmin }) {
                         setConfigAbierta(true);
                       }
                     }}
-                    className="rounded-2xl p-4 sm:p-5 border-2 border-white/50 shadow-xl cursor-pointer transition-transform active:scale-[0.99] text-center"
+                    className="rounded-2xl p-3.5 sm:p-4 border-2 border-white/50 shadow-xl cursor-pointer transition-transform active:scale-[0.99] max-h-[160px] sm:max-h-[190px] overflow-y-auto"
                     style={{
                       background:
                         'linear-gradient(135deg, rgba(26, 58, 107, 0.94) 0%, rgba(21, 83, 143, 0.92) 100%)',
                       backdropFilter: 'blur(12px)',
                     }}
                   >
-                    <h2 className="text-white font-black text-base sm:text-xl leading-snug">
-                      {moduloActual.icono} {moduloActual.titulo}
-                    </h2>
-
-                    {moduloActual.descripcion && (
-                      <p className="text-white/90 text-xs sm:text-sm font-semibold leading-relaxed mt-2">
-                        {moduloActual.descripcion}
-                      </p>
+                    {modulosActivos.length === 1 ? (
+                      <div className="text-center">
+                        <h2 className="text-white font-black text-sm sm:text-lg leading-snug">
+                          {modulosActivos[0].icono} {modulosActivos[0].titulo}
+                        </h2>
+                        {modulosActivos[0].descripcion && (
+                          <p className="text-white/90 text-xs sm:text-sm font-semibold leading-relaxed mt-1.5">
+                            {modulosActivos[0].descripcion}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 text-left">
+                        {modulosActivos.map((m, idx) => (
+                          <div
+                            key={m.id}
+                            className={
+                              idx > 0 ? 'pt-2 border-t border-white/15' : ''
+                            }
+                          >
+                            <h3 className="text-white font-black text-xs sm:text-sm leading-snug">
+                              {m.icono} Módulo {m.numero}: {m.titulo}
+                            </h3>
+                            {m.descripcion && (
+                              <p className="text-white/85 text-[11px] sm:text-xs font-semibold leading-snug mt-0.5 line-clamp-2">
+                                {m.descripcion}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
                 </motion.div>
@@ -869,8 +991,7 @@ export default function GameContainer({ onAdmin }) {
                   <div className="flex items-center justify-between mt-1 mb-2 gap-2">
                     <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                       <span className="bg-[#1A3A6B]/65 border border-white/30 text-white px-2.5 py-0.5 rounded-full text-[10px] sm:text-xs font-extrabold truncate max-w-[180px] sm:max-w-xs">
-                        {moduloActual.icono} M{moduloActual.numero}:{' '}
-                        {moduloActual.titulo}
+                        {etiquetaCortaHud}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
@@ -924,7 +1045,7 @@ export default function GameContainer({ onAdmin }) {
           {pantalla === 'juego_ruleta' && (
             <RouletteGameMode
               preguntas={qList}
-              moduloInfo={moduloActual}
+              etiquetaModulos={etiquetaCortaHud}
               onGameEnd={finalizarPartida}
             />
           )}
@@ -938,7 +1059,7 @@ export default function GameContainer({ onAdmin }) {
             nombre={nombre}
             correctas={correctas}
             total={qList.length}
-            moduloInfo={moduloActual}
+            resumenModulos={resumenModulosTexto}
             onReiniciar={handleReiniciar}
           />
         )}
