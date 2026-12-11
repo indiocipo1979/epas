@@ -31,6 +31,8 @@ import {
   saveModulosGuardados,
   seleccionarPreguntasPartida,
   registrarParticipacion,
+  getEstadisticas,
+  compararParaRanking,
 } from '../utils/questionStorage';
 import { supabase } from '../lib/supabase';
 import useSound from 'use-sound';
@@ -289,6 +291,10 @@ export default function GameContainer({ onAdmin }) {
   const [timeLeft, setTimeLeft] = useState(15);
   const [timerActive, setTimerActive] = useState(false);
   const [timestampInicio, setTimestampInicio] = useState(null);
+  const [tiempoFinalPartida, setTiempoFinalPartida] = useState(0);
+  const [rankingFinal, setRankingFinal] = useState([]);
+  const [idParticipacionActual, setIdParticipacionActual] = useState(null);
+  const [puestoActual, setPuestoActual] = useState(null);
   const preguntaStartMsRef = useRef(null);
   const tiempoRespuestaAcumMsRef = useRef(0);
 
@@ -309,6 +315,20 @@ export default function GameContainer({ onAdmin }) {
     () => formatearResumenModulos(modulosActivos),
     [modulosActivos]
   );
+
+  const etiquetaModuloRanking = useMemo(() => {
+    if (modulosActivos.length === 1) {
+      const m = modulosActivos[0];
+      return `${m.icono} Módulo ${m.numero}`;
+    }
+    const iconos = modulosActivos.map((m) => m.icono).join('');
+    const nums = modulosActivos.map((m) => m.numero);
+    const strNums =
+      nums.length === 2
+        ? `${nums[0]} y ${nums[1]}`
+        : `${nums.slice(0, -1).join(', ')} y ${nums[nums.length - 1]}`;
+    return `${iconos} Módulos ${strNums}`;
+  }, [modulosActivos]);
 
   const etiquetaCortaHud = useMemo(() => {
     if (modulosActivos.length === 1) {
@@ -611,13 +631,43 @@ export default function GameContainer({ onAdmin }) {
           ? Math.round(tiempoRespuestaAcumMsRef.current / 100) / 10
           : Math.max(1, Math.round((Date.now() - timestampInicio) / 100) / 10);
 
-    await registrarParticipacion({
+    setTiempoFinalPartida(segundosAcumulados);
+
+    const registroGuardado = await registrarParticipacion({
       nombre,
       email,
       puntaje: correctasFinales,
       total: totalPreguntas,
       tiempo_total: segundosAcumulados,
+      modulo_jugado: etiquetaModuloRanking,
     });
+
+    setIdParticipacionActual(registroGuardado?.id ?? null);
+
+    try {
+      const statsData = await getEstadisticas();
+      const listaCompleta = Array.isArray(statsData?.rankingCompleto)
+        ? [...statsData.rankingCompleto]
+        : [...(statsData?.ranking || [])];
+
+      if (
+        registroGuardado &&
+        !listaCompleta.some((item) => item.id === registroGuardado.id)
+      ) {
+        listaCompleta.push(registroGuardado);
+      }
+
+      listaCompleta.sort(compararParaRanking);
+      const pos = registroGuardado
+        ? listaCompleta.findIndex((item) => item.id === registroGuardado.id)
+        : -1;
+      setPuestoActual(pos >= 0 ? pos + 1 : null);
+      setRankingFinal(listaCompleta.slice(0, 10));
+    } catch (e) {
+      console.error('Error cargando ranking final:', e);
+      setRankingFinal(registroGuardado ? [registroGuardado] : []);
+      setPuestoActual(1);
+    }
 
     setPantalla('final');
   };
@@ -1132,14 +1182,19 @@ export default function GameContainer({ onAdmin }) {
         </AnimatePresence>
 
         {/* ══════════════════════════════
-            PANTALLA FINAL
+            PANTALLA FINAL (RANKING TOP 10 + DIPLOMA)
         ══════════════════════════════ */}
         {pantalla === 'final' && (
           <ResultScreen
             nombre={nombre}
             correctas={correctas}
             total={qList.length}
+            tiempoPartida={tiempoFinalPartida}
+            moduloJugadoCorto={etiquetaModuloRanking}
             resumenModulos={resumenModulosTexto}
+            rankingTop10={rankingFinal}
+            idParticipacionActual={idParticipacionActual}
+            puestoActual={puestoActual}
             onReiniciar={handleReiniciar}
           />
         )}

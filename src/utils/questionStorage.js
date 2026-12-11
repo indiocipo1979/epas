@@ -689,24 +689,31 @@ export async function resetPreguntas() {
   return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 }
 
-// ── Registro y lectura de participaciones (Nombre + Correo + Puntaje + Tiempo exacto) ──
+// ── Registro y lectura de participaciones (Nombre + Correo + Puntaje + Tiempo + Módulo Jugado) ──
 const PARTICIPACIONES_LOCAL_KEY = 'epas_participaciones_locales_v1';
 const EMAIL_TAG_REGEX = /\s*\[email:([^\]]+)\]/i;
 const TIME_TAG_REGEX = /\s*\[t:([0-9]+(?:\.[0-9]+)?)\]/i;
+const MOD_JUGADO_TAG_REGEX = /\s*\[mj:([^\]]+)\]/i;
 
 export function normalizarParticipacion(raw) {
   let rawNombre = String(raw?.nombre ?? 'Anónimo');
   const matchEmail = rawNombre.match(EMAIL_TAG_REGEX);
   const matchTime = rawNombre.match(TIME_TAG_REGEX);
+  const matchMod = rawNombre.match(MOD_JUGADO_TAG_REGEX);
 
   rawNombre = rawNombre
     .replace(EMAIL_TAG_REGEX, '')
     .replace(TIME_TAG_REGEX, '')
+    .replace(MOD_JUGADO_TAG_REGEX, '')
     .trim();
 
   const nombreLimpio = rawNombre || 'Anónimo';
   const emailExtraido = String(
     raw?.email ?? raw?.correo ?? (matchEmail ? matchEmail[1] : '')
+  ).trim();
+
+  const moduloJugadoExtraido = String(
+    raw?.modulo_jugado ?? (matchMod ? matchMod[1] : '')
   ).trim();
 
   const tiempoTag = matchTime ? parseFloat(matchTime[1]) : NaN;
@@ -729,6 +736,7 @@ export function normalizarParticipacion(raw) {
     nombre: nombreLimpio,
     email: emailExtraido,
     tiempo_total: tiempoFinal,
+    modulo_jugado: moduloJugadoExtraido || 'General',
   };
 }
 
@@ -793,9 +801,13 @@ export async function registrarParticipacion({
   puntaje,
   total,
   tiempo_total,
+  modulo_jugado,
 }) {
   const nombreClean = (nombre || 'Anónimo').trim();
   const emailClean = (email || '').trim().toLowerCase();
+  const moduloClean = String(modulo_jugado || 'Módulo 1')
+    .replace(/[\]]/g, '')
+    .trim();
   const tiempoPreciso =
     Number.isFinite(Number(tiempo_total)) && Number(tiempo_total) > 0
       ? Math.round(Number(tiempo_total) * 10) / 10
@@ -803,83 +815,91 @@ export async function registrarParticipacion({
   // Entero compatible si la columna `tiempo_total` en PostgreSQL es INTEGER (int4)
   const tiempoEnteroCol = Math.max(1, Math.round(tiempoPreciso));
 
+  const registroNormalizadoLocal = {
+    id: `local-${Date.now()}`,
+    nombre: nombreClean,
+    email: emailClean,
+    puntaje: Number(puntaje ?? 0),
+    total: Number(total ?? 10),
+    tiempo_total: tiempoPreciso,
+    modulo_jugado: moduloClean,
+    fecha: new Date().toISOString(),
+  };
+
   if (!supabase) {
-    guardarParticipacionLocal({
-      nombre: nombreClean,
-      email: emailClean,
-      puntaje,
-      total,
-      tiempo_total: tiempoPreciso,
-    });
-    return true;
+    guardarParticipacionLocal(registroNormalizadoLocal);
+    return registroNormalizadoLocal;
   }
 
-  const tags = [
+  const tagsCompletos = [
     emailClean ? `[email:${emailClean}]` : '',
     `[t:${tiempoPreciso}]`,
+    moduloClean ? `[mj:${moduloClean}]` : '',
   ]
     .filter(Boolean)
     .join('');
-  const nombreConTags = `${nombreClean} ${tags}`.trim();
-  const nombreSoloTiempoTag = `${nombreClean} [t:${tiempoPreciso}]`.trim();
+  const nombreConTags = `${nombreClean} ${tagsCompletos}`.trim();
+  const nombreSinEmailTag =
+    `${nombreClean} [t:${tiempoPreciso}]${moduloClean ? `[mj:${moduloClean}]` : ''}`.trim();
 
   try {
     // Intento 1: si la tabla `participaciones` tiene columna nativa `email` y `tiempo_total`
-    let { error } = await supabase.from('participaciones').insert([
-      {
-        nombre: nombreSoloTiempoTag,
-        email: emailClean,
-        puntaje,
-        total,
-        tiempo_total: tiempoEnteroCol,
-      },
-    ]);
-
-    // Intento 2: sin columna `email` (preserva correo y tiempo con décimas en tags que se limpian al leer)
-    if (error) {
-      ({ error } = await supabase.from('participaciones').insert([
+    let { data: inserted, error } = await supabase
+      .from('participaciones')
+      .insert([
         {
-          nombre: nombreConTags,
+          nombre: nombreSinEmailTag,
+          email: emailClean,
           puntaje,
           total,
           tiempo_total: tiempoEnteroCol,
         },
-      ]));
+      ])
+      .select();
+
+    // Intento 2: sin columna `email` (preserva correo, tiempo con décimas y módulo jugado en tags)
+    if (error) {
+      ({ data: inserted, error } = await supabase
+        .from('participaciones')
+        .insert([
+          {
+            nombre: nombreConTags,
+            puntaje,
+            total,
+            tiempo_total: tiempoEnteroCol,
+          },
+        ])
+        .select());
     }
 
-    // Intento 3: si tampoco existiera la columna `tiempo_total` en Supabase, igual preserva `[t:...]`!
+    // Intento 3: si tampoco existiera la columna `tiempo_total` en Supabase
     if (error) {
-      ({ error } = await supabase.from('participaciones').insert([
-        {
-          nombre: nombreConTags,
-          puntaje,
-          total,
-        },
-      ]));
+      ({ data: inserted, error } = await supabase
+        .from('participaciones')
+        .insert([
+          {
+            nombre: nombreConTags,
+            puntaje,
+            total,
+          },
+        ])
+        .select());
     }
 
     if (error) {
       console.error('Error guardando participación en Supabase:', error.message);
-      guardarParticipacionLocal({
-        nombre: nombreClean,
-        email: emailClean,
-        puntaje,
-        total,
-        tiempo_total: tiempoPreciso,
-      });
-      return false;
+      guardarParticipacionLocal(registroNormalizadoLocal);
+      return registroNormalizadoLocal;
     }
-    return true;
+
+    if (Array.isArray(inserted) && inserted[0]) {
+      return normalizarParticipacion(inserted[0]);
+    }
+    return registroNormalizadoLocal;
   } catch (e) {
     console.error('Fallo red al registrar participación:', e);
-    guardarParticipacionLocal({
-      nombre: nombreClean,
-      email: emailClean,
-      puntaje,
-      total,
-      tiempo_total: tiempoPreciso,
-    });
-    return false;
+    guardarParticipacionLocal(registroNormalizadoLocal);
+    return registroNormalizadoLocal;
   }
 }
 

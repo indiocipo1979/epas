@@ -443,6 +443,7 @@ export default function AdminPanel({ onVolver }) {
       'Puesto Ranking',
       'Nombre',
       'Correo Electronico',
+      'Modulo Jugado',
       'Preguntas Correctas',
       'Total Preguntas',
       'Tiempo (seg)',
@@ -463,6 +464,7 @@ export default function AdminPanel({ onVolver }) {
         idx + 1,
         escapar(r.nombre),
         escapar(r.email || ''),
+        escapar(r.modulo_jugado || 'General'),
         r.puntaje ?? 0,
         r.total ?? 10,
         tVal,
@@ -1092,6 +1094,9 @@ export default function AdminPanel({ onVolver }) {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-bold truncate text-sm">{r.nombre}</p>
+                        <p className="text-[10px] text-white/60 truncate font-extrabold">
+                          {r.modulo_jugado || 'General'}
+                        </p>
                         {r.email && (
                           <p className="text-[11px] text-cyan-300/80 truncate font-semibold">
                             {r.email}
@@ -1142,6 +1147,7 @@ export default function AdminPanel({ onVolver }) {
                       <tr>
                         <th className="p-4">Nombre</th>
                         <th className="p-4">Correo Electrónico</th>
+                        <th className="p-4">Módulo Jugado</th>
                         <th className="p-4">Puntos</th>
                         <th className="p-4">Tiempo</th>
                         <th className="p-4">Fecha</th>
@@ -1161,6 +1167,9 @@ export default function AdminPanel({ onVolver }) {
                             {r.email || (
                               <span className="text-white/25 italic">—</span>
                             )}
+                          </td>
+                          <td className="p-4 text-white/80 font-bold whitespace-nowrap">
+                            {r.modulo_jugado || 'General'}
                           </td>
                           <td className="p-4 whitespace-nowrap">
                             <span className="bg-cyan-500/20 text-cyan-400 px-2 py-0.5 rounded-full font-black">
@@ -1189,7 +1198,7 @@ export default function AdminPanel({ onVolver }) {
                       {(!stats.recientes || stats.recientes.length === 0) && (
                         <tr>
                           <td
-                            colSpan={6}
+                            colSpan={7}
                             className="p-8 text-center text-white/20 italic text-sm"
                           >
                             No hay participaciones registradas aún
