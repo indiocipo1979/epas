@@ -11,6 +11,7 @@ import ResultScreen from './ResultScreen';
 import ConfettiEffect from './ConfettiEffect';
 import FloatingCharacter from './FloatingCharacter';
 import ConfigModal from './ConfigModal';
+import InstallAppModal from './InstallAppModal';
 import RouletteGameMode from './RouletteGameMode';
 import logoEpas from '../assets/logo-epas.png';
 import logoNeuquen from '../assets/logo-neuquen.png';
@@ -83,7 +84,13 @@ function DecorativeStars({ colorIndex }) {
 }
 
 // ─── Footer institucional EPAS (optimizado para celulares y tablets con safe-area) ───
-function InstitutionalFooter({ onAdmin, onOpenConfig, mostrarConfig }) {
+function InstitutionalFooter({
+  onAdmin,
+  onOpenConfig,
+  mostrarConfig,
+  mostrarInstalar,
+  onInstalarApp,
+}) {
   return (
     <div
       className="safe-pb-footer px-3 sm:px-5 pt-2 flex items-center justify-center gap-2.5 sm:gap-4 flex-shrink-0 min-h-[56px] sm:min-h-[64px]"
@@ -172,6 +179,19 @@ function InstitutionalFooter({ onAdmin, onOpenConfig, mostrarConfig }) {
         }}
       />
 
+      {/* Botón Instalar App en Tablet / Celular (solo si aún no está instalada) */}
+      {mostrarConfig && mostrarInstalar && (
+        <button
+          type="button"
+          onClick={onInstalarApp}
+          title="Descargar e instalar ícono Trivia EPAS"
+          className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black text-xs text-white bg-[#1A3A6B] active:bg-[#102649] hover:bg-[#142F59] shadow-sm transition-all cursor-pointer"
+        >
+          <span>📲</span>
+          <span className="hidden sm:inline">Instalar App</span>
+        </button>
+      )}
+
       {/* Botón Configuración de Módulo */}
       {mostrarConfig && (
         <button
@@ -215,6 +235,52 @@ export default function GameContainer({ onAdmin }) {
     )
   );
   const [configAbierta, setConfigAbierta] = useState(false);
+  const [installModalAbierto, setInstallModalAbierto] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState(
+    () => (typeof window !== 'undefined' ? window.__epasDeferredPrompt : null)
+  );
+  const [esAppInstalada, setEsAppInstalada] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.navigator?.standalone === true
+    );
+  });
+
+  useEffect(() => {
+    const syncPrompt = () => {
+      setDeferredPrompt(window.__epasDeferredPrompt || null);
+    };
+    const markInstalled = () => {
+      setDeferredPrompt(null);
+      setEsAppInstalada(true);
+      setInstallModalAbierto(false);
+    };
+    window.addEventListener('epas-pwa-prompt-ready', syncPrompt);
+    window.addEventListener('epas-pwa-installed', markInstalled);
+    return () => {
+      window.removeEventListener('epas-pwa-prompt-ready', syncPrompt);
+      window.removeEventListener('epas-pwa-installed', markInstalled);
+    };
+  }, []);
+
+  const handleInstalarApp = async () => {
+    const promptEvt = deferredPrompt || window.__epasDeferredPrompt;
+    if (promptEvt) {
+      try {
+        promptEvt.prompt();
+        const choice = await promptEvt.userChoice;
+        if (choice?.outcome === 'accepted') {
+          window.__epasDeferredPrompt = null;
+          setDeferredPrompt(null);
+        }
+      } catch {
+        setInstallModalAbierto(true);
+      }
+    } else {
+      setInstallModalAbierto(true);
+    }
+  };
 
   // ── Estado del juego ──
   const [loading, setLoading] = useState(true);
@@ -632,6 +698,12 @@ export default function GameContainer({ onAdmin }) {
         modulosSeleccionados={modulosSeleccionados}
         onCambiarModulos={handleCambiarModulos}
         conteoPorModulo={conteoPorModulo}
+      />
+
+      {/* ── Modal para Instalar App en Tablet / Celular ── */}
+      <InstallAppModal
+        abierto={installModalAbierto}
+        onCerrar={() => setInstallModalAbierto(false)}
       />
 
       {/* ── Alerta de tiempo crítico (Borde rojo - Solo Clásico) ── */}
@@ -1071,6 +1143,8 @@ export default function GameContainer({ onAdmin }) {
           onAdmin={onAdmin}
           onOpenConfig={() => setConfigAbierta(true)}
           mostrarConfig={pantalla === 'inicio' || pantalla === 'final'}
+          mostrarInstalar={!esAppInstalada}
+          onInstalarApp={handleInstalarApp}
         />
       </div>
     </div>
