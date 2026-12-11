@@ -10,7 +10,6 @@ import FeedbackOverlay from './FeedbackOverlay';
 import ResultScreen from './ResultScreen';
 import ConfettiEffect from './ConfettiEffect';
 import FloatingCharacter from './FloatingCharacter';
-import ConfigModal from './ConfigModal';
 import InstallAppModal from './InstallAppModal';
 import RouletteGameMode from './RouletteGameMode';
 import logoEpas from '../assets/logo-epas.png';
@@ -87,8 +86,7 @@ function DecorativeStars({ colorIndex }) {
 // ─── Footer institucional EPAS (optimizado para celulares y tablets con safe-area) ───
 function InstitutionalFooter({
   onAdmin,
-  onOpenConfig,
-  mostrarConfig,
+  fueraDePartida,
   mostrarInstalar,
   onInstalarApp,
 }) {
@@ -181,7 +179,7 @@ function InstitutionalFooter({
       />
 
       {/* Botón Instalar App en Tablet / Celular (solo si aún no está instalada) */}
-      {mostrarConfig && mostrarInstalar && (
+      {fueraDePartida && mostrarInstalar && (
         <button
           type="button"
           onClick={onInstalarApp}
@@ -190,19 +188,6 @@ function InstitutionalFooter({
         >
           <span>📲</span>
           <span className="hidden sm:inline">Instalar App</span>
-        </button>
-      )}
-
-      {/* Botón Configuración de Módulo */}
-      {mostrarConfig && (
-        <button
-          type="button"
-          onClick={onOpenConfig}
-          title="Configuración de Módulos"
-          className="min-h-[38px] flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-black text-xs text-[#1A3A6B] bg-[#29ABE2]/18 active:bg-[#29ABE2]/30 hover:bg-[#29ABE2]/25 border border-[#29ABE2]/40 transition-all cursor-pointer"
-        >
-          <span>⚙️</span>
-          <span className="hidden sm:inline">Configuración</span>
         </button>
       )}
 
@@ -235,7 +220,6 @@ export default function GameContainer({ onAdmin }) {
       PREGUNTAS_POR_PARTIDA
     )
   );
-  const [configAbierta, setConfigAbierta] = useState(false);
   const [installModalAbierto, setInstallModalAbierto] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState(
     () => (typeof window !== 'undefined' ? window.__epasDeferredPrompt : null)
@@ -691,16 +675,6 @@ export default function GameContainer({ onAdmin }) {
       {/* ── Confeti ── */}
       <ConfettiEffect activo={confeti} />
 
-      {/* ── Modal de Configuración Multi-Módulo ── */}
-      <ConfigModal
-        abierto={configAbierta}
-        onCerrar={() => setConfigAbierta(false)}
-        modulos={modulosConfig}
-        modulosSeleccionados={modulosSeleccionados}
-        onCambiarModulos={handleCambiarModulos}
-        conteoPorModulo={conteoPorModulo}
-      />
-
       {/* ── Modal para Instalar App en Tablet / Celular ── */}
       <InstallAppModal
         abierto={installModalAbierto}
@@ -836,16 +810,7 @@ export default function GameContainer({ onAdmin }) {
                   transition={{ delay: 0.2 }}
                 >
                   <div
-                    onClick={() => setConfigAbierta(true)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setConfigAbierta(true);
-                      }
-                    }}
-                    className="rounded-2xl p-3.5 sm:p-4 border-2 border-white/50 shadow-xl cursor-pointer transition-transform active:scale-[0.99] max-h-[160px] sm:max-h-[190px] overflow-y-auto"
+                    className="rounded-2xl p-3.5 sm:p-4 border-2 border-white/50 shadow-xl max-h-[160px] sm:max-h-[190px] overflow-y-auto"
                     style={{
                       background:
                         'linear-gradient(135deg, rgba(26, 58, 107, 0.94) 0%, rgba(21, 83, 143, 0.92) 100%)',
@@ -1158,8 +1123,7 @@ export default function GameContainer({ onAdmin }) {
       <div style={{ position: 'relative', zIndex: 20 }}>
         <InstitutionalFooter
           onAdmin={onAdmin}
-          onOpenConfig={() => setConfigAbierta(true)}
-          mostrarConfig={pantalla === 'inicio' || pantalla === 'final'}
+          fueraDePartida={pantalla === 'inicio' || pantalla === 'final'}
           mostrarInstalar={!esAppInstalada}
           onInstalarApp={handleInstalarApp}
         />
