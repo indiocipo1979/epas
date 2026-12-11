@@ -689,23 +689,74 @@ export async function resetPreguntas() {
   return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 }
 
-// ── Registro y lectura de participaciones (Nombre + Correo Electrónico + Puntaje) ──
+// ── Registro y lectura de participaciones (Nombre + Correo + Puntaje + Tiempo exacto) ──
 const PARTICIPACIONES_LOCAL_KEY = 'epas_participaciones_locales_v1';
-const EMAIL_TAG_REGEX = /\s*\[email:([^\]]+)\]\s*$/i;
+const EMAIL_TAG_REGEX = /\s*\[email:([^\]]+)\]/i;
+const TIME_TAG_REGEX = /\s*\[t:([0-9]+(?:\.[0-9]+)?)\]/i;
 
 export function normalizarParticipacion(raw) {
-  const rawNombre = String(raw?.nombre ?? 'Anónimo');
-  const match = rawNombre.match(EMAIL_TAG_REGEX);
-  const nombreLimpio = rawNombre.replace(EMAIL_TAG_REGEX, '').trim() || 'Anónimo';
+  let rawNombre = String(raw?.nombre ?? 'Anónimo');
+  const matchEmail = rawNombre.match(EMAIL_TAG_REGEX);
+  const matchTime = rawNombre.match(TIME_TAG_REGEX);
+
+  rawNombre = rawNombre
+    .replace(EMAIL_TAG_REGEX, '')
+    .replace(TIME_TAG_REGEX, '')
+    .trim();
+
+  const nombreLimpio = rawNombre || 'Anónimo';
   const emailExtraido = String(
-    raw?.email ?? raw?.correo ?? (match ? match[1] : '')
+    raw?.email ?? raw?.correo ?? (matchEmail ? matchEmail[1] : '')
   ).trim();
+
+  const tiempoTag = matchTime ? parseFloat(matchTime[1]) : NaN;
+  const tiempoCol =
+    raw?.tiempo_total !== null && raw?.tiempo_total !== undefined
+      ? Number(raw.tiempo_total)
+      : NaN;
+
+  const tiempoFinal =
+    Number.isFinite(tiempoTag) && tiempoTag > 0
+      ? tiempoTag
+      : Number.isFinite(tiempoCol) && tiempoCol > 0
+        ? tiempoCol
+        : null;
 
   return {
     ...raw,
+    puntaje: Number(raw?.puntaje ?? 0),
+    total: Number(raw?.total ?? 10),
     nombre: nombreLimpio,
     email: emailExtraido,
+    tiempo_total: tiempoFinal,
   };
+}
+
+// Comparador oficial del Ranking:
+// 1° Mayor cantidad de preguntas correctas (`puntaje` descendente)
+// 2° A igualdad de preguntas correctas, menor tiempo empleado (`tiempo_total` ascendente)
+// 3° A igualdad exacta de aciertos y tiempo, quien lo registró primero
+export function compararParaRanking(a, b) {
+  const aciertosA = Number(a?.puntaje ?? 0);
+  const aciertosB = Number(b?.puntaje ?? 0);
+  if (aciertosB !== aciertosA) {
+    return aciertosB - aciertosA;
+  }
+
+  const tA = Number(a?.tiempo_total);
+  const tB = Number(b?.tiempo_total);
+  const tiempoValidoA =
+    Number.isFinite(tA) && tA > 0 ? tA : Number.POSITIVE_INFINITY;
+  const tiempoValidoB =
+    Number.isFinite(tB) && tB > 0 ? tB : Number.POSITIVE_INFINITY;
+
+  if (tiempoValidoA !== tiempoValidoB) {
+    return tiempoValidoA - tiempoValidoB;
+  }
+
+  const fechaA = a?.fecha ? new Date(a.fecha).getTime() : 0;
+  const fechaB = b?.fecha ? new Date(b.fecha).getTime() : 0;
+  return fechaA - fechaB;
 }
 
 function guardarParticipacionLocal(registro) {
@@ -745,6 +796,12 @@ export async function registrarParticipacion({
 }) {
   const nombreClean = (nombre || 'Anónimo').trim();
   const emailClean = (email || '').trim().toLowerCase();
+  const tiempoPreciso =
+    Number.isFinite(Number(tiempo_total)) && Number(tiempo_total) > 0
+      ? Math.round(Number(tiempo_total) * 10) / 10
+      : 1;
+  // Entero compatible si la columna `tiempo_total` en PostgreSQL es INTEGER (int4)
+  const tiempoEnteroCol = Math.max(1, Math.round(tiempoPreciso));
 
   if (!supabase) {
     guardarParticipacionLocal({
@@ -752,44 +809,49 @@ export async function registrarParticipacion({
       email: emailClean,
       puntaje,
       total,
-      tiempo_total,
+      tiempo_total: tiempoPreciso,
     });
     return true;
   }
 
-  const nombreConEmailTag = emailClean
-    ? `${nombreClean} [email:${emailClean}]`
-    : nombreClean;
+  const tags = [
+    emailClean ? `[email:${emailClean}]` : '',
+    `[t:${tiempoPreciso}]`,
+  ]
+    .filter(Boolean)
+    .join('');
+  const nombreConTags = `${nombreClean} ${tags}`.trim();
+  const nombreSoloTiempoTag = `${nombreClean} [t:${tiempoPreciso}]`.trim();
 
   try {
-    // Intento 1: si la tabla `participaciones` tiene columna nativa `email`
+    // Intento 1: si la tabla `participaciones` tiene columna nativa `email` y `tiempo_total`
     let { error } = await supabase.from('participaciones').insert([
       {
-        nombre: nombreClean,
+        nombre: nombreSoloTiempoTag,
         email: emailClean,
         puntaje,
         total,
-        tiempo_total,
+        tiempo_total: tiempoEnteroCol,
       },
     ]);
 
-    // Intento 2: si aún no existe columna `email`, persistir el correo embebido limpiamente en `nombre`
+    // Intento 2: sin columna `email` (preserva correo y tiempo con décimas en tags que se limpian al leer)
     if (error) {
       ({ error } = await supabase.from('participaciones').insert([
         {
-          nombre: nombreConEmailTag,
+          nombre: nombreConTags,
           puntaje,
           total,
-          tiempo_total,
+          tiempo_total: tiempoEnteroCol,
         },
       ]));
     }
 
-    // Intento 3: si tampoco existiera `tiempo_total`
-    if (error && error.message?.includes('tiempo_total')) {
+    // Intento 3: si tampoco existiera la columna `tiempo_total` en Supabase, igual preserva `[t:...]`!
+    if (error) {
       ({ error } = await supabase.from('participaciones').insert([
         {
-          nombre: nombreConEmailTag,
+          nombre: nombreConTags,
           puntaje,
           total,
         },
@@ -803,7 +865,7 @@ export async function registrarParticipacion({
         email: emailClean,
         puntaje,
         total,
-        tiempo_total,
+        tiempo_total: tiempoPreciso,
       });
       return false;
     }
@@ -815,7 +877,7 @@ export async function registrarParticipacion({
       email: emailClean,
       puntaje,
       total,
-      tiempo_total,
+      tiempo_total: tiempoPreciso,
     });
     return false;
   }
@@ -845,17 +907,17 @@ export async function getEstadisticas() {
     const promedio = total > 0 ? Math.round((sumaPuntajes / total) * 100) : 0;
 
     const ranking = [...normalizadas]
-      .sort((a, b) => {
-        if (b.puntaje !== a.puntaje) return b.puntaje - a.puntaje;
-        return (a.tiempo_total || 999) - (b.tiempo_total || 999);
-      })
+      .sort(compararParaRanking)
       .slice(0, 10);
+
+    const rankingCompleto = [...normalizadas].sort(compararParaRanking);
 
     return {
       total,
       conEmail,
       promedio,
       ranking,
+      rankingCompleto,
       recientes: normalizadas.slice(0, 50),
       todas: normalizadas,
     };

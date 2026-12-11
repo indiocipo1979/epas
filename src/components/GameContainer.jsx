@@ -289,6 +289,8 @@ export default function GameContainer({ onAdmin }) {
   const [timeLeft, setTimeLeft] = useState(15);
   const [timerActive, setTimerActive] = useState(false);
   const [timestampInicio, setTimestampInicio] = useState(null);
+  const preguntaStartMsRef = useRef(null);
+  const tiempoRespuestaAcumMsRef = useRef(0);
 
   const modulosActivos = useMemo(() => {
     const lista = getModulosSeleccionadosByIds(
@@ -459,12 +461,15 @@ export default function GameContainer({ onAdmin }) {
     setConfeti(false);
     setColorIndex(0);
     setTimestampInicio(Date.now());
+    tiempoRespuestaAcumMsRef.current = 0;
 
     if (modoDestino === 'juego_clasico') {
       setTimeLeft(15);
       setTimerActive(true);
+      preguntaStartMsRef.current = performance.now();
     } else {
       setTimerActive(false);
+      preguntaStartMsRef.current = null;
     }
     setPantalla(modoDestino);
   };
@@ -494,13 +499,24 @@ export default function GameContainer({ onAdmin }) {
     (esCorrecta, dato) => {
       setTimerActive(false);
 
+      const esTiempoAgotado = esCorrecta === -1;
+      if (preguntaStartMsRef.current !== null) {
+        const transcurridoMs = esTiempoAgotado
+          ? 15000
+          : Math.min(
+              15000,
+              Math.max(100, performance.now() - preguntaStartMsRef.current - 600)
+            );
+        tiempoRespuestaAcumMsRef.current += transcurridoMs;
+        preguntaStartMsRef.current = null;
+      }
+
       if (esCorrecta === true) {
         setCorrectas((prev) => prev + 1);
         setConfeti(true);
         setTimeout(() => setConfeti(false), 3000);
       }
 
-      const esTiempoAgotado = esCorrecta === -1;
       if (esTiempoAgotado) {
         playIncorrect();
       }
@@ -582,16 +598,25 @@ export default function GameContainer({ onAdmin }) {
   }, [timeLeft, timerActive, pantalla, feedback.visible, playTick]);
 
   // ── Finalizar partida (Común para ambos modos) ──
-  const finalizarPartida = async (correctasFinales, totalPreguntas) => {
+  const finalizarPartida = async (
+    correctasFinales,
+    totalPreguntas,
+    segundosMedidosOpcional = null
+  ) => {
     setCorrectas(correctasFinales);
-    const segundosTotales = Math.round((Date.now() - timestampInicio) / 1000);
+    const segundosAcumulados =
+      segundosMedidosOpcional !== null && segundosMedidosOpcional > 0
+        ? segundosMedidosOpcional
+        : tiempoRespuestaAcumMsRef.current > 0
+          ? Math.round(tiempoRespuestaAcumMsRef.current / 100) / 10
+          : Math.max(1, Math.round((Date.now() - timestampInicio) / 100) / 10);
 
     await registrarParticipacion({
       nombre,
       email,
       puntaje: correctasFinales,
       total: totalPreguntas,
-      tiempo_total: segundosTotales,
+      tiempo_total: segundosAcumulados,
     });
 
     setPantalla('final');
@@ -609,6 +634,7 @@ export default function GameContainer({ onAdmin }) {
         setColorIndex((prev) => prev + 1);
         setTimeLeft(15);
         setTimerActive(true);
+        preguntaStartMsRef.current = performance.now();
       }
     }, 200);
   };

@@ -422,35 +422,51 @@ export default function AdminPanel({ onVolver }) {
     }
   };
 
+  const formatearTiempo = (t) => {
+    const num = Number(t);
+    if (!Number.isFinite(num) || num <= 0) return 'S/D';
+    return Number.isInteger(num) ? `${num}s` : `${num.toFixed(1)}s`;
+  };
+
   const exportarEstadisticasCSV = () => {
-    const filas = stats.todas?.length ? stats.todas : stats.recientes || [];
+    const filas = stats.rankingCompleto?.length
+      ? stats.rankingCompleto
+      : stats.todas?.length
+        ? stats.todas
+        : stats.recientes || [];
     if (filas.length === 0) {
       return showToast('No hay participaciones para exportar aún', 'error');
     }
 
     const escapar = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
     const encabezado = [
+      'Puesto Ranking',
       'Nombre',
       'Correo Electronico',
-      'Puntaje',
-      'Total',
-      'Efectividad (%)',
+      'Preguntas Correctas',
+      'Total Preguntas',
       'Tiempo (seg)',
+      'Efectividad (%)',
       'Fecha',
     ].join(';');
 
-    const lineas = filas.map((r) => {
+    const lineas = filas.map((r, idx) => {
       const pct = r.total ? Math.round((r.puntaje / r.total) * 100) : 0;
       const fechaStr = r.fecha
         ? new Date(r.fecha).toLocaleString('es-AR')
         : '';
+      const tVal =
+        Number.isFinite(Number(r.tiempo_total)) && Number(r.tiempo_total) > 0
+          ? String(r.tiempo_total).replace('.', ',')
+          : '';
       return [
+        idx + 1,
         escapar(r.nombre),
         escapar(r.email || ''),
         r.puntaje ?? 0,
         r.total ?? 10,
+        tVal,
         pct,
-        r.tiempo_total ?? 0,
         escapar(fechaStr),
       ].join(';');
     });
@@ -1047,14 +1063,19 @@ export default function AdminPanel({ onVolver }) {
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
               <div className="lg:col-span-1">
-                <h4 className="text-lg font-black mb-4 flex items-center gap-2 px-2 text-yellow-400">
-                  🏆 Ranking Top 10
-                </h4>
+                <div className="mb-4 px-2">
+                  <h4 className="text-lg font-black flex items-center gap-2 text-yellow-400">
+                    🏆 Ranking Top 10
+                  </h4>
+                  <p className="text-[11px] text-white/55 font-semibold mt-0.5">
+                    1.° Más respuestas correctas · 2.° Menor tiempo ante empate
+                  </p>
+                </div>
                 <div className="bg-white/5 border border-white/10 rounded-3xl overflow-hidden shadow-2xl">
                   {stats.ranking?.map((r, i) => (
                     <div
                       key={r.id}
-                      className="flex items-center gap-3.5 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
+                      className="flex items-center gap-3 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
                     >
                       <div
                         className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs flex-shrink-0 ${
@@ -1076,13 +1097,13 @@ export default function AdminPanel({ onVolver }) {
                             {r.email}
                           </p>
                         )}
-                        <p className="text-[10px] text-white/40 font-bold uppercase">
-                          {r.tiempo_total || 0} segundos
-                        </p>
                       </div>
-                      <div className="text-cyan-400 font-black text-sm flex items-center gap-2 flex-shrink-0">
-                        <span>
-                          {r.puntaje}/{r.total}
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-lg font-black text-xs">
+                          ✅ {r.puntaje}/{r.total}
+                        </span>
+                        <span className="bg-amber-500/15 text-amber-300 border border-amber-500/25 px-2 py-0.5 rounded-lg font-black text-xs">
+                          ⏱️ {formatearTiempo(r.tiempo_total)}
                         </span>
                         <button
                           onClick={() => setConfirmDeleteParticipacion(r)}
@@ -1146,8 +1167,8 @@ export default function AdminPanel({ onVolver }) {
                               {r.puntaje}/{r.total}
                             </span>
                           </td>
-                          <td className="p-4 text-white/60 whitespace-nowrap">
-                            {r.tiempo_total || 0}s
+                          <td className="p-4 text-amber-200/90 font-bold whitespace-nowrap">
+                            ⏱️ {formatearTiempo(r.tiempo_total)}
                           </td>
                           <td className="p-4 text-white/30 font-bold whitespace-nowrap">
                             {r.fecha

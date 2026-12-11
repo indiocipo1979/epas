@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import Roulette, { THEMES } from './Roulette';
 import QuestionCard from './QuestionCard';
@@ -29,6 +29,8 @@ export default function RouletteGameMode({
   const [timerActive, setTimerActive] = useState(false);
   const [feedback, setFeedback] = useState({ visible: false, esCorrecta: false, mensaje: '', dato: '' });
   const [confeti, setConfeti] = useState(false);
+  const preguntaStartMsRef = useRef(null);
+  const tiempoRespuestaAcumMsRef = useRef(0);
 
   const TOTAL_PREGUNTAS = 10;
 
@@ -42,6 +44,17 @@ export default function RouletteGameMode({
       setTimerActive(false);
       const esTiempoAgotado = esCorrecta === -1;
       const isSuccess = esCorrecta === true;
+
+      if (preguntaStartMsRef.current !== null) {
+        const transcurridoMs = esTiempoAgotado
+          ? 15000
+          : Math.min(
+              15000,
+              Math.max(100, performance.now() - preguntaStartMsRef.current - 600)
+            );
+        tiempoRespuestaAcumMsRef.current += transcurridoMs;
+        preguntaStartMsRef.current = null;
+      }
 
       if (isSuccess) {
         setCorrectas((prev) => prev + 1);
@@ -112,7 +125,9 @@ export default function RouletteGameMode({
     }
 
     if (preguntasTema.length === 0) {
-      onGameEnd(correctas, TOTAL_PREGUNTAS);
+      const segs =
+        Math.round(tiempoRespuestaAcumMsRef.current / 100) / 10 || 1;
+      onGameEnd(correctas, TOTAL_PREGUNTAS, segs);
       return;
     }
 
@@ -126,6 +141,7 @@ export default function RouletteGameMode({
       setStep('question');
       setTimeLeft(15);
       setTimerActive(true);
+      preguntaStartMsRef.current = performance.now();
       setSpinning(false);
     }, 2000);
   };
@@ -137,9 +153,9 @@ export default function RouletteGameMode({
       setJugadas(nuevasJugadas);
       
       if (nuevasJugadas >= TOTAL_PREGUNTAS) {
-        // Enviar resultado
-        // Nota: sumamos correctas actuales, ya se actualizó el state si fue success
-        onGameEnd(correctas, TOTAL_PREGUNTAS);
+        const segs =
+          Math.round(tiempoRespuestaAcumMsRef.current / 100) / 10 || 1;
+        onGameEnd(correctas, TOTAL_PREGUNTAS, segs);
       } else {
         setStep('spin');
         setCurrentTheme(null);
