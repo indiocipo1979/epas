@@ -689,25 +689,162 @@ export async function resetPreguntas() {
   return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 }
 
-// ── Obtener estadísticas de participaciones ──
-export async function getEstadisticas() {
-  if (!supabase) return { total: 0, promedio: 0, ranking: [], recientes: [] };
+// ── Registro y lectura de participaciones (Nombre + Correo Electrónico + Puntaje) ──
+const PARTICIPACIONES_LOCAL_KEY = 'epas_participaciones_locales_v1';
+const EMAIL_TAG_REGEX = /\s*\[email:([^\]]+)\]\s*$/i;
+
+export function normalizarParticipacion(raw) {
+  const rawNombre = String(raw?.nombre ?? 'Anónimo');
+  const match = rawNombre.match(EMAIL_TAG_REGEX);
+  const nombreLimpio = rawNombre.replace(EMAIL_TAG_REGEX, '').trim() || 'Anónimo';
+  const emailExtraido = String(
+    raw?.email ?? raw?.correo ?? (match ? match[1] : '')
+  ).trim();
+
+  return {
+    ...raw,
+    nombre: nombreLimpio,
+    email: emailExtraido,
+  };
+}
+
+function guardarParticipacionLocal(registro) {
+  try {
+    const raw = localStorage.getItem(PARTICIPACIONES_LOCAL_KEY);
+    const lista = raw ? JSON.parse(raw) : [];
+    const nueva = [
+      {
+        id: Date.now(),
+        fecha: new Date().toISOString(),
+        ...registro,
+      },
+      ...(Array.isArray(lista) ? lista : []),
+    ];
+    localStorage.setItem(PARTICIPACIONES_LOCAL_KEY, JSON.stringify(nueva));
+  } catch (e) {
+    console.warn('No se pudo guardar participación local:', e);
+  }
+}
+
+function leerParticipacionesLocales() {
+  try {
+    const raw = localStorage.getItem(PARTICIPACIONES_LOCAL_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.map(normalizarParticipacion) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function registrarParticipacion({
+  nombre,
+  email,
+  puntaje,
+  total,
+  tiempo_total,
+}) {
+  const nombreClean = (nombre || 'Anónimo').trim();
+  const emailClean = (email || '').trim().toLowerCase();
+
+  if (!supabase) {
+    guardarParticipacionLocal({
+      nombre: nombreClean,
+      email: emailClean,
+      puntaje,
+      total,
+      tiempo_total,
+    });
+    return true;
+  }
+
+  const nombreConEmailTag = emailClean
+    ? `${nombreClean} [email:${emailClean}]`
+    : nombreClean;
 
   try {
-    const { data, error } = await supabase
-      .from('participaciones')
-      .select('*')
-      .order('fecha', { ascending: false });
+    // Intento 1: si la tabla `participaciones` tiene columna nativa `email`
+    let { error } = await supabase.from('participaciones').insert([
+      {
+        nombre: nombreClean,
+        email: emailClean,
+        puntaje,
+        total,
+        tiempo_total,
+      },
+    ]);
 
-    if (error || !data || data.length === 0) {
-      return { total: 0, promedio: 0, ranking: [], recientes: [] };
+    // Intento 2: si aún no existe columna `email`, persistir el correo embebido limpiamente en `nombre`
+    if (error) {
+      ({ error } = await supabase.from('participaciones').insert([
+        {
+          nombre: nombreConEmailTag,
+          puntaje,
+          total,
+          tiempo_total,
+        },
+      ]));
     }
 
-    const total = data.length;
-    const sumaPuntajes = data.reduce((acc, p) => acc + p.puntaje / p.total, 0);
+    // Intento 3: si tampoco existiera `tiempo_total`
+    if (error && error.message?.includes('tiempo_total')) {
+      ({ error } = await supabase.from('participaciones').insert([
+        {
+          nombre: nombreConEmailTag,
+          puntaje,
+          total,
+        },
+      ]));
+    }
+
+    if (error) {
+      console.error('Error guardando participación en Supabase:', error.message);
+      guardarParticipacionLocal({
+        nombre: nombreClean,
+        email: emailClean,
+        puntaje,
+        total,
+        tiempo_total,
+      });
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error('Fallo red al registrar participación:', e);
+    guardarParticipacionLocal({
+      nombre: nombreClean,
+      email: emailClean,
+      puntaje,
+      total,
+      tiempo_total,
+    });
+    return false;
+  }
+}
+
+// ── Obtener estadísticas de participaciones ──
+export async function getEstadisticas() {
+  const construirResumen = (filasCrudas) => {
+    if (!filasCrudas || filasCrudas.length === 0) {
+      return {
+        total: 0,
+        conEmail: 0,
+        promedio: 0,
+        ranking: [],
+        recientes: [],
+        todas: [],
+      };
+    }
+
+    const normalizadas = filasCrudas.map(normalizarParticipacion);
+    const total = normalizadas.length;
+    const conEmail = normalizadas.filter((p) => Boolean(p.email)).length;
+    const sumaPuntajes = normalizadas.reduce(
+      (acc, p) => acc + p.puntaje / (p.total || 10),
+      0
+    );
     const promedio = total > 0 ? Math.round((sumaPuntajes / total) * 100) : 0;
 
-    const ranking = [...data]
+    const ranking = [...normalizadas]
       .sort((a, b) => {
         if (b.puntaje !== a.puntaje) return b.puntaje - a.puntaje;
         return (a.tiempo_total || 999) - (b.tiempo_total || 999);
@@ -716,19 +853,49 @@ export async function getEstadisticas() {
 
     return {
       total,
+      conEmail,
       promedio,
       ranking,
-      recientes: data.slice(0, 50),
+      recientes: normalizadas.slice(0, 50),
+      todas: normalizadas,
     };
+  };
+
+  if (!supabase) {
+    return construirResumen(leerParticipacionesLocales());
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('participaciones')
+      .select('*')
+      .order('fecha', { ascending: false });
+
+    if (error || !data) {
+      return construirResumen(leerParticipacionesLocales());
+    }
+
+    return construirResumen(data);
   } catch (e) {
     console.error('Error al obtener estadísticas:', e);
-    return { total: 0, promedio: 0, ranking: [], recientes: [] };
+    return construirResumen(leerParticipacionesLocales());
   }
 }
 
 // ── Eliminar participación (participante) ──
 export async function deleteParticipacion(id) {
-  if (!supabase) return false;
+  if (!supabase) {
+    try {
+      const restantes = leerParticipacionesLocales().filter((p) => p.id !== id);
+      localStorage.setItem(
+        PARTICIPACIONES_LOCAL_KEY,
+        JSON.stringify(restantes)
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   try {
     const { error } = await supabase

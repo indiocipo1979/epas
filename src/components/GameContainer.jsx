@@ -31,6 +31,7 @@ import {
   getModulosGuardados,
   saveModulosGuardados,
   seleccionarPreguntasPartida,
+  registrarParticipacion,
 } from '../utils/questionStorage';
 import { supabase } from '../lib/supabase';
 import useSound from 'use-sound';
@@ -286,8 +287,10 @@ export default function GameContainer({ onAdmin }) {
   const [loading, setLoading] = useState(true);
   const [pantalla, setPantalla] = useState('inicio');
   const [nombre, setNombre] = useState('');
-  const [errorNombre, setErrorNombre] = useState(false);
+  const [email, setEmail] = useState('');
+  const [errorRegistro, setErrorRegistro] = useState('');
   const nombreInputRef = useRef(null);
+  const emailInputRef = useRef(null);
   const [indicePregunta, setIndicePregunta] = useState(0);
   const [correctas, setCorrectas] = useState(0);
   const [feedback, setFeedback] = useState({
@@ -438,12 +441,22 @@ export default function GameContainer({ onAdmin }) {
 
   // ── Preparar un mazo fresco de 10 preguntas sin repetir al iniciar partida ──
   const iniciarNuevaPartida = (modoDestino) => {
-    if (!nombre.trim()) {
-      setErrorNombre(true);
+    const nombreLimpio = nombre.trim();
+    const emailLimpio = email.trim();
+    const emailValido = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailLimpio);
+
+    if (!nombreLimpio) {
+      setErrorRegistro('⚠️ Debés escribir tu nombre o el de tu equipo');
       nombreInputRef.current?.focus();
       return;
     }
-    setErrorNombre(false);
+    if (!emailLimpio || !emailValido) {
+      setErrorRegistro('⚠️ Ingresá un correo electrónico válido (ej: nombre@correo.com)');
+      emailInputRef.current?.focus();
+      return;
+    }
+
+    setErrorRegistro('');
     const mazoPartida = seleccionarPreguntasPartida(
       bancoPreguntas,
       modulosSeleccionados,
@@ -589,26 +602,14 @@ export default function GameContainer({ onAdmin }) {
     setCorrectas(correctasFinales);
     const segundosTotales = Math.round((Date.now() - timestampInicio) / 1000);
 
-    if (supabase) {
-      const { error } = await supabase.from('participaciones').insert([
-        {
-          nombre: nombre || 'Anónimo',
-          puntaje: correctasFinales,
-          total: totalPreguntas,
-          tiempo_total: segundosTotales,
-        },
-      ]);
+    await registrarParticipacion({
+      nombre,
+      email,
+      puntaje: correctasFinales,
+      total: totalPreguntas,
+      tiempo_total: segundosTotales,
+    });
 
-      if (error && error.message?.includes('tiempo_total')) {
-        await supabase.from('participaciones').insert([
-          {
-            nombre: nombre || 'Anónimo',
-            puntaje: correctasFinales,
-            total: totalPreguntas,
-          },
-        ]);
-      }
-    }
     setPantalla('final');
   };
 
@@ -886,44 +887,60 @@ export default function GameContainer({ onAdmin }) {
                   </div>
                 </motion.div>
 
-                {/* Input de Nombre / Equipo con indicación clara y alto contraste */}
+                {/* Inputs de Nombre y Correo Electrónico para estadísticas y diploma */}
                 <motion.div
                   className="w-full mb-3 sm:mb-3.5"
                   initial={{ y: 12, opacity: 0 }}
                   animate={
-                    errorNombre
+                    errorRegistro
                       ? { y: 0, opacity: 1, x: [-8, 8, -6, 6, -3, 3, 0] }
                       : { y: 0, opacity: 1, x: 0 }
                   }
                   transition={{ duration: 0.35 }}
                 >
-                  <label
-                    htmlFor="input-nombre-jugador"
-                    className="block text-center text-white font-black text-xs sm:text-sm mb-1.5 drop-shadow"
-                  >
-                    ✏️ Ingresá tu nombre o equipo para jugar y recibir tu diploma:
-                  </label>
-                  <input
-                    ref={nombreInputRef}
-                    id="input-nombre-jugador"
-                    type="text"
-                    placeholder="Escribí tu nombre o equipo aquí..."
-                    value={nombre}
-                    onChange={(e) => {
-                      setNombre(e.target.value);
-                      if (errorNombre && e.target.value.trim()) {
-                        setErrorNombre(false);
-                      }
-                    }}
-                    className={`w-full min-h-[48px] sm:min-h-[52px] px-4 py-2.5 rounded-2xl bg-white text-[#1A3A6B] placeholder:text-slate-400 text-center font-black text-base sm:text-xl outline-none shadow-lg transition-all border-4 ${
-                      errorNombre
-                        ? 'border-[#FFD700] ring-4 ring-red-500/50'
-                        : 'border-white/70 focus:border-[#FFD700]'
-                    }`}
-                  />
-                  {errorNombre && (
+                  <p className="block text-center text-white font-black text-xs sm:text-sm mb-1.5 drop-shadow">
+                    ✏️ Completá tu nombre y correo electrónico para jugar:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      ref={nombreInputRef}
+                      id="input-nombre-jugador"
+                      type="text"
+                      autoComplete="name"
+                      placeholder="Tu nombre o equipo..."
+                      value={nombre}
+                      onChange={(e) => {
+                        setNombre(e.target.value);
+                        if (errorRegistro) setErrorRegistro('');
+                      }}
+                      className={`w-full min-h-[46px] sm:min-h-[50px] px-3.5 py-2 rounded-2xl bg-white text-[#1A3A6B] placeholder:text-slate-400 text-center font-black text-base outline-none shadow-lg transition-all border-3 ${
+                        errorRegistro && !nombre.trim()
+                          ? 'border-[#FFD700] ring-4 ring-red-500/50'
+                          : 'border-white/70 focus:border-[#FFD700]'
+                      }`}
+                    />
+                    <input
+                      ref={emailInputRef}
+                      id="input-email-jugador"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      placeholder="Tu correo electrónico..."
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (errorRegistro) setErrorRegistro('');
+                      }}
+                      className={`w-full min-h-[46px] sm:min-h-[50px] px-3.5 py-2 rounded-2xl bg-white text-[#1A3A6B] placeholder:text-slate-400 text-center font-bold text-base outline-none shadow-lg transition-all border-3 ${
+                        errorRegistro && nombre.trim()
+                          ? 'border-[#FFD700] ring-4 ring-red-500/50'
+                          : 'border-white/70 focus:border-[#FFD700]'
+                      }`}
+                    />
+                  </div>
+                  {errorRegistro && (
                     <p className="text-center text-xs font-black text-[#1A3A6B] bg-[#FFD700] rounded-xl px-3 py-1 mt-1.5 inline-block w-full shadow">
-                      ⚠️ Debés escribir tu nombre o el de tu equipo antes de comenzar
+                      {errorRegistro}
                     </p>
                   )}
                 </motion.div>

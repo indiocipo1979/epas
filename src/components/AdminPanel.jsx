@@ -61,9 +61,11 @@ export default function AdminPanel({ onVolver }) {
   const [preguntas, setPreguntas] = useState([]);
   const [stats, setStats] = useState({
     total: 0,
+    conEmail: 0,
     promedio: 0,
     ranking: [],
     recientes: [],
+    todas: [],
   });
   const [, setLoading] = useState(true);
 
@@ -418,6 +420,54 @@ export default function AdminPanel({ onVolver }) {
       setConfirmDeleteParticipacion(null);
       setLoading(false);
     }
+  };
+
+  const exportarEstadisticasCSV = () => {
+    const filas = stats.todas?.length ? stats.todas : stats.recientes || [];
+    if (filas.length === 0) {
+      return showToast('No hay participaciones para exportar aún', 'error');
+    }
+
+    const escapar = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const encabezado = [
+      'Nombre',
+      'Correo Electronico',
+      'Puntaje',
+      'Total',
+      'Efectividad (%)',
+      'Tiempo (seg)',
+      'Fecha',
+    ].join(';');
+
+    const lineas = filas.map((r) => {
+      const pct = r.total ? Math.round((r.puntaje / r.total) * 100) : 0;
+      const fechaStr = r.fecha
+        ? new Date(r.fecha).toLocaleString('es-AR')
+        : '';
+      return [
+        escapar(r.nombre),
+        escapar(r.email || ''),
+        r.puntaje ?? 0,
+        r.total ?? 10,
+        pct,
+        r.tiempo_total ?? 0,
+        escapar(fechaStr),
+      ].join(';');
+    });
+
+    // BOM UTF-8 para que Microsoft Excel abra tildes y columnas automáticamente
+    const contenido = `\uFEFF${[encabezado, ...lineas].join('\r\n')}`;
+    const blob = new Blob([contenido], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const hoy = new Date().toISOString().slice(0, 10);
+    link.download = `Estadisticas_Trivia_EPAS_${hoy}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showToast(`📥 Exportadas ${filas.length} participaciones a CSV/Excel`);
   };
 
   const LETTERS = ['A', 'B', 'C', 'D', 'E'];
@@ -960,22 +1010,35 @@ export default function AdminPanel({ onVolver }) {
             VISTA ESTADÍSTICAS
         ══════════════════════════════════════════════ */}
         {activeTab === 'stats' && (
-          <div className="flex-1 overflow-y-auto p-6">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-              <div className="bg-gradient-to-br from-cyan-600 to-blue-700 p-8 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-sm mb-1">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 mb-8">
+              <div className="bg-gradient-to-br from-cyan-600 to-blue-700 p-6 sm:p-7 rounded-3xl shadow-xl">
+                <p className="text-white/60 font-black uppercase tracking-tighter text-xs sm:text-sm mb-1">
                   Participantes Totales
                 </p>
-                <h3 className="text-6xl font-black">{stats.total}</h3>
+                <h3 className="text-5xl sm:text-6xl font-black">{stats.total}</h3>
                 <p className="text-white/80 text-xs font-bold mt-2">
                   Partidas registradas 💧
                 </p>
               </div>
-              <div className="bg-gradient-to-br from-amber-500 to-orange-600 p-8 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-sm mb-1">
+              <div className="bg-gradient-to-br from-emerald-600 to-teal-700 p-6 sm:p-7 rounded-3xl shadow-xl">
+                <p className="text-white/60 font-black uppercase tracking-tighter text-xs sm:text-sm mb-1">
+                  Correos Registrados
+                </p>
+                <h3 className="text-5xl sm:text-6xl font-black">
+                  {stats.conEmail ?? 0}
+                </h3>
+                <p className="text-white/80 text-xs font-bold mt-2">
+                  Contactos para estadísticas 📧
+                </p>
+              </div>
+              <div className="bg-gradient-to-br from-amber-500 to-orange-600 p-6 sm:p-7 rounded-3xl shadow-xl">
+                <p className="text-white/60 font-black uppercase tracking-tighter text-xs sm:text-sm mb-1">
                   Efectividad General
                 </p>
-                <h3 className="text-6xl font-black">{stats.promedio}%</h3>
+                <h3 className="text-5xl sm:text-6xl font-black">
+                  {stats.promedio}%
+                </h3>
                 <p className="text-white/80 text-xs font-bold mt-2">
                   Promedio general de aciertos 🎓
                 </p>
@@ -991,10 +1054,10 @@ export default function AdminPanel({ onVolver }) {
                   {stats.ranking?.map((r, i) => (
                     <div
                       key={r.id}
-                      className="flex items-center gap-4 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
+                      className="flex items-center gap-3.5 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
                     >
                       <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs ${
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs flex-shrink-0 ${
                           i === 0
                             ? 'bg-yellow-400 text-slate-900'
                             : i === 1
@@ -1008,11 +1071,16 @@ export default function AdminPanel({ onVolver }) {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="font-bold truncate text-sm">{r.nombre}</p>
+                        {r.email && (
+                          <p className="text-[11px] text-cyan-300/80 truncate font-semibold">
+                            {r.email}
+                          </p>
+                        )}
                         <p className="text-[10px] text-white/40 font-bold uppercase">
                           {r.tiempo_total || 0} segundos
                         </p>
                       </div>
-                      <div className="text-cyan-400 font-black text-sm flex items-center gap-2">
+                      <div className="text-cyan-400 font-black text-sm flex items-center gap-2 flex-shrink-0">
                         <span>
                           {r.puntaje}/{r.total}
                         </span>
@@ -1035,14 +1103,24 @@ export default function AdminPanel({ onVolver }) {
               </div>
 
               <div className="lg:col-span-2">
-                <h4 className="text-lg font-black mb-4 flex items-center gap-2 px-2">
-                  🕒 Últimas Participaciones
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4 px-2">
+                  <h4 className="text-lg font-black flex items-center gap-2">
+                    🕒 Últimas Participaciones
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={exportarEstadisticasCSV}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-lg flex items-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    📥 Exportar Excel / CSV
+                  </button>
+                </div>
                 <div className="bg-white/5 border border-white/10 rounded-3xl overflow-x-auto shadow-2xl">
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-white/10 text-[10px] font-black uppercase text-white/50">
                       <tr>
                         <th className="p-4">Nombre</th>
+                        <th className="p-4">Correo Electrónico</th>
                         <th className="p-4">Puntos</th>
                         <th className="p-4">Tiempo</th>
                         <th className="p-4">Fecha</th>
@@ -1055,17 +1133,26 @@ export default function AdminPanel({ onVolver }) {
                           key={r.id}
                           className="border-t border-white/5 hover:bg-white/5 transition-all"
                         >
-                          <td className="p-4 font-bold">{r.nombre}</td>
-                          <td className="p-4">
+                          <td className="p-4 font-bold whitespace-nowrap">
+                            {r.nombre}
+                          </td>
+                          <td className="p-4 text-cyan-200/90 font-semibold whitespace-nowrap">
+                            {r.email || (
+                              <span className="text-white/25 italic">—</span>
+                            )}
+                          </td>
+                          <td className="p-4 whitespace-nowrap">
                             <span className="bg-cyan-500/20 text-cyan-400 px-2 py-0.5 rounded-full font-black">
                               {r.puntaje}/{r.total}
                             </span>
                           </td>
-                          <td className="p-4 text-white/60">
+                          <td className="p-4 text-white/60 whitespace-nowrap">
                             {r.tiempo_total || 0}s
                           </td>
-                          <td className="p-4 text-white/30 font-bold">
-                            {new Date(r.fecha).toLocaleDateString()}
+                          <td className="p-4 text-white/30 font-bold whitespace-nowrap">
+                            {r.fecha
+                              ? new Date(r.fecha).toLocaleDateString()
+                              : '—'}
                           </td>
                           <td className="p-4 text-center">
                             <button
@@ -1078,6 +1165,16 @@ export default function AdminPanel({ onVolver }) {
                           </td>
                         </tr>
                       ))}
+                      {(!stats.recientes || stats.recientes.length === 0) && (
+                        <tr>
+                          <td
+                            colSpan={6}
+                            className="p-8 text-center text-white/20 italic text-sm"
+                          >
+                            No hay participaciones registradas aún
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
