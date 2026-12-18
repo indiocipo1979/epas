@@ -5,17 +5,193 @@ import {
   MODULO_DEFAULT,
   MODULO_STORAGE_KEY,
   MODULOS_SELECCIONADOS_STORAGE_KEY,
+  MODULOS_CONFIG_STORAGE_KEY,
   PREGUNTAS_POR_PARTIDA,
   getModulosConfigurados,
   saveModuloMeta,
 } from '../data/questions.js';
 
-// Clave versionada para almacenamiento local de preguntas
+// Claves de almacenamiento local y cola de sincronización por módulo
 const LOCAL_STORAGE_KEY = 'mision_gota_preguntas_v2';
-const LOCAL_OVERRIDE_FLAG = 'epas_preguntas_local_unsynced';
+const LEGACY_LOCAL_KEYS = ['mision_gota_preguntas', 'epas_mision_gota_preguntas'];
+const LEGACY_OVERRIDE_FLAG = 'epas_preguntas_local_unsynced';
+const PENDING_MODULES_KEY = 'epas_modulos_pendientes_nube_v1';
+const LAST_SYNC_ERROR_KEY = 'epas_ultimo_error_nube_v1';
+
+// Respaldo persistente secundario en IndexedDB (evita pérdidas si el navegador móvil limpia localStorage)
+const IDB_NAME = 'epas_trivia_persistencia_v1';
+const IDB_STORE = 'snapshots';
+const IDB_SNAPSHOT_KEY = 'banco_y_modulos';
+
+const hasLocalStorage = () => typeof localStorage !== 'undefined';
+const hasIndexedDB = () => typeof indexedDB !== 'undefined';
 
 export function tieneConexionNube() {
   return Boolean(supabase);
+}
+
+// ── Espejo asíncrono en IndexedDB para máxima durabilidad en tablets y celulares ──
+function abrirIndexedDB() {
+  if (!hasIndexedDB()) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function guardarSnapshotIndexedDB(preguntasNormalizadas) {
+  const db = await abrirIndexedDB();
+  if (!db) return;
+  try {
+    let modulosConfigRaw = null;
+    let pendientesRaw = null;
+    if (hasLocalStorage()) {
+      modulosConfigRaw = localStorage.getItem(MODULOS_CONFIG_STORAGE_KEY);
+      pendientesRaw = localStorage.getItem(PENDING_MODULES_KEY);
+    }
+    await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(
+        {
+          preguntas: preguntasNormalizadas,
+          modulosConfigRaw,
+          pendientesRaw,
+          updatedAt: Date.now(),
+        },
+        IDB_SNAPSHOT_KEY
+      );
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    // ignorar errores de cuota o modo privado estricto
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function leerSnapshotIndexedDB() {
+  const db = await abrirIndexedDB();
+  if (!db) return null;
+  try {
+    const snap = await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_SNAPSHOT_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    return snap;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+// ── Gestión de cola de sincronización pendiente POR MÓDULO (nunca pisa otros módulos) ──
+function leerModulosPendientes() {
+  if (!hasLocalStorage()) return {};
+  try {
+    const raw = localStorage.getItem(PENDING_MODULES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function guardarModulosPendientes(mapa) {
+  if (!hasLocalStorage()) return;
+  try {
+    const claves = Object.keys(mapa || {});
+    if (claves.length === 0) {
+      localStorage.removeItem(PENDING_MODULES_KEY);
+      localStorage.removeItem(LAST_SYNC_ERROR_KEY);
+    } else {
+      localStorage.setItem(PENDING_MODULES_KEY, JSON.stringify(mapa));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function marcarModuloPendiente(moduloId, motivoError = null) {
+  if (!moduloId) return;
+  const actual = leerModulosPendientes();
+  actual[moduloId] = {
+    updatedAt: Date.now(),
+    error: motivoError || null,
+  };
+  guardarModulosPendientes(actual);
+  if (motivoError && hasLocalStorage()) {
+    try {
+      localStorage.setItem(LAST_SYNC_ERROR_KEY, String(motivoError));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function limpiarModuloPendiente(moduloId) {
+  if (!moduloId) return;
+  const actual = leerModulosPendientes();
+  if (actual[moduloId]) {
+    delete actual[moduloId];
+    guardarModulosPendientes(actual);
+  }
+}
+
+function esModuloPendiente(moduloId) {
+  const actual = leerModulosPendientes();
+  return Boolean(moduloId && actual[moduloId]);
+}
+
+let ultimaSincronizacionExitosaTs = null;
+
+export function getEstadoSincronizacion() {
+  const pendientes = leerModulosPendientes();
+  const modulosPendientes = Object.keys(pendientes);
+  let ultimoError = null;
+  if (hasLocalStorage()) {
+    try {
+      ultimoError = localStorage.getItem(LAST_SYNC_ERROR_KEY) || null;
+    } catch {
+      ultimoError = null;
+    }
+  }
+  if (!ultimoError && modulosPendientes.length > 0) {
+    const primeroConError = modulosPendientes.find((m) => pendientes[m]?.error);
+    if (primeroConError) ultimoError = pendientes[primeroConError].error;
+  }
+  return {
+    conectadoNube: Boolean(supabase),
+    sincronizado: Boolean(supabase) && modulosPendientes.length === 0,
+    modulosPendientes,
+    ultimoError,
+    ultimaSincronizacion: ultimaSincronizacionExitosaTs,
+  };
 }
 
 const TEMAS_COMPAT = [
@@ -26,15 +202,46 @@ const TEMAS_COMPAT = [
   { name: 'Curiosidades', emoji: '💧' },
 ];
 
-// Prefijos embebidos en `dato` únicamente cuando la tabla original de Supabase solo posee las 6 columnas iniciales
-//Soporta `[mod:modulo_id]` y `[mod:modulo_id|tema:Nombre Tema]`
+// Prefijos embebidos en `dato` para compatibilidad universal con esquemas originales de Supabase
+// - `[mod:<id>|tema:<tema>]` identifica el módulo (o `__archivado__` si la fila fue reemplazada y RLS impide DELETE)
+// - `[modmeta_u:<encodeURIComponent(json)>]` persiste título, público, explicación y estado habilitado sin romperse con saltos de línea ni corchetes
 const MOD_TAG_REGEX = /^\[mod:([a-z0-9_]+)(?:\|tema:([^\]\n]+))?\]\s*/i;
-const MOD_META_TAG_REGEX = /^\[modmeta:(\{.*?\})\]\s*/i;
+const MOD_META_URI_TAG_REGEX = /^\[modmeta_u:([^\]\s]+)\]\s*/i;
+const MOD_META_LEGACY_TAG_REGEX = /^\[modmeta:(\{[\s\S]*?\})\]\s*/i;
 
-function extraerModuloYDato(raw) {
-  let textoDato = String(raw.datoExtra ?? raw.dato ?? '');
-  let moduloExtraido = raw.modulo;
-  let temaExtraido = raw.tema;
+const ultimoTsMetaPorModulo = {};
+
+function esFilaArchivada(raw) {
+  if (!raw) return true;
+  if (raw.modulo === '__archivado__') return true;
+  const textoDato = String(raw.datoExtra ?? raw.dato ?? '');
+  return /^\[mod:__archivado__\b/i.test(textoDato);
+}
+
+function aplicarMetaExtraidaSiEsMasNueva(moduloId, metaParsed) {
+  if (!moduloId || !metaParsed || typeof metaParsed !== 'object') return;
+  if (moduloId === '__archivado__') return;
+  // No pisar cambios locales de un módulo que aún está pendiente de subir a la nube
+  if (esModuloPendiente(moduloId)) return;
+
+  const tsEntrante = Number(metaParsed.ts || 0);
+  const tsPrevio = Number(ultimoTsMetaPorModulo[moduloId] || 0);
+  if (tsEntrante > 0 && tsPrevio > tsEntrante) {
+    return;
+  }
+  if (tsEntrante > 0) {
+    ultimoTsMetaPorModulo[moduloId] = tsEntrante;
+  }
+
+  const metaLimpia = { ...metaParsed };
+  delete metaLimpia.ts;
+  saveModuloMeta(moduloId, metaLimpia);
+}
+
+function extraerModuloYDato(raw, aplicarSideEffectsMeta = true) {
+  let textoDato = String(raw?.datoExtra ?? raw?.dato ?? '');
+  let moduloExtraido = raw?.modulo;
+  let temaExtraido = raw?.tema;
 
   const match = textoDato.match(MOD_TAG_REGEX);
   if (match) {
@@ -47,20 +254,53 @@ function extraerModuloYDato(raw) {
     textoDato = textoDato.replace(MOD_TAG_REGEX, '');
   }
 
-  const metaMatch = textoDato.match(MOD_META_TAG_REGEX);
-  if (metaMatch) {
+  // Formato nuevo seguro (URI-encoded, inmune a `]`, saltos de línea o comillas)
+  const metaUriMatch = textoDato.match(MOD_META_URI_TAG_REGEX);
+  if (metaUriMatch) {
     try {
-      const metaParsed = JSON.parse(metaMatch[1]);
-      if (moduloExtraido && metaParsed && typeof metaParsed === 'object') {
-        saveModuloMeta(moduloExtraido, metaParsed);
+      const metaParsed = JSON.parse(decodeURIComponent(metaUriMatch[1]));
+      if (aplicarSideEffectsMeta) {
+        aplicarMetaExtraidaSiEsMasNueva(moduloExtraido, metaParsed);
       }
     } catch {
       // ignorar metadata malformada
     }
-    textoDato = textoDato.replace(MOD_META_TAG_REGEX, '');
+    textoDato = textoDato.replace(MOD_META_URI_TAG_REGEX, '');
+  }
+
+  // Retrocompatibilidad con formato anterior `[modmeta:{...}]`
+  const metaLegacyMatch = textoDato.match(MOD_META_LEGACY_TAG_REGEX);
+  if (metaLegacyMatch) {
+    try {
+      const metaParsed = JSON.parse(metaLegacyMatch[1]);
+      if (aplicarSideEffectsMeta) {
+        aplicarMetaExtraidaSiEsMasNueva(moduloExtraido, metaParsed);
+      }
+    } catch {
+      // ignorar metadata malformada
+    }
+    textoDato = textoDato.replace(MOD_META_LEGACY_TAG_REGEX, '');
   }
 
   return { moduloExtraido, temaExtraido, textoDato };
+}
+
+function obtenerMetaActualParaTag(moduloId, overrideMeta = null) {
+  const modulos = getModulosConfigurados();
+  const actual = modulos.find((m) => m.id === moduloId);
+  if (!actual && !overrideMeta) return null;
+  const combinado = {
+    titulo: overrideMeta?.titulo ?? actual?.titulo ?? '',
+    publico: overrideMeta?.publico ?? actual?.publico ?? '',
+    descripcion: overrideMeta?.descripcion ?? actual?.descripcion ?? '',
+    icono: overrideMeta?.icono ?? actual?.icono ?? '💧',
+    habilitado:
+      overrideMeta?.habilitado !== undefined
+        ? Boolean(overrideMeta.habilitado)
+        : Boolean(actual?.habilitado ?? true),
+    ts: Date.now(),
+  };
+  return combinado;
 }
 
 // ── Persistencia de 1, 2 o los 3 módulos seleccionados en localStorage ──
@@ -75,22 +315,23 @@ export function getModulosGuardados(bancoOpcional = null) {
       return true;
     };
 
-    const rawLista = localStorage.getItem(MODULOS_SELECCIONADOS_STORAGE_KEY);
-    if (rawLista) {
-      const parsed = JSON.parse(rawLista);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const validos = modulos
-          .filter((m) => parsed.includes(m.id) && esElegible(m))
-          .map((m) => m.id);
-        if (validos.length > 0) return validos;
+    if (hasLocalStorage()) {
+      const rawLista = localStorage.getItem(MODULOS_SELECCIONADOS_STORAGE_KEY);
+      if (rawLista) {
+        const parsed = JSON.parse(rawLista);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const validos = modulos
+            .filter((m) => parsed.includes(m.id) && esElegible(m))
+            .map((m) => m.id);
+          if (validos.length > 0) return validos;
+        }
       }
-    }
 
-    // Retrocompatibilidad con clave individual previa
-    const individual = localStorage.getItem(MODULO_STORAGE_KEY);
-    if (individual) {
-      const modInd = modulos.find((m) => m.id === individual && esElegible(m));
-      if (modInd) return [modInd.id];
+      const individual = localStorage.getItem(MODULO_STORAGE_KEY);
+      if (individual) {
+        const modInd = modulos.find((m) => m.id === individual && esElegible(m));
+        if (modInd) return [modInd.id];
+      }
     }
 
     const primero = modulos.find(esElegible) || modulos.find((m) => m.habilitado);
@@ -106,7 +347,6 @@ export function saveModulosGuardados(moduloIds) {
     modulos.filter((m) => m.habilitado).map((m) => m.id)
   );
   const listaEntrada = Array.isArray(moduloIds) ? moduloIds : [moduloIds];
-  // Mantener orden oficial Módulo 1, 2, 3 y evitar duplicados
   const ordenadosValidos = modulos
     .map((m) => m.id)
     .filter((id) => listaEntrada.includes(id) && habilitadosSet.has(id));
@@ -116,19 +356,20 @@ export function saveModulosGuardados(moduloIds) {
       ? ordenadosValidos
       : [modulos.find((m) => m.habilitado)?.id || MODULO_DEFAULT];
 
-  try {
-    localStorage.setItem(
-      MODULOS_SELECCIONADOS_STORAGE_KEY,
-      JSON.stringify(finalIds)
-    );
-    localStorage.setItem(MODULO_STORAGE_KEY, finalIds[0]);
-  } catch (e) {
-    console.warn('No se pudieron guardar los módulos en localStorage:', e);
+  if (hasLocalStorage()) {
+    try {
+      localStorage.setItem(
+        MODULOS_SELECCIONADOS_STORAGE_KEY,
+        JSON.stringify(finalIds)
+      );
+      localStorage.setItem(MODULO_STORAGE_KEY, finalIds[0]);
+    } catch (e) {
+      console.warn('No se pudieron guardar los módulos en localStorage:', e);
+    }
   }
   return finalIds;
 }
 
-// Helpers de compatibilidad unitaria
 export function getModuloGuardado() {
   return getModulosGuardados()[0] || MODULO_DEFAULT;
 }
@@ -142,10 +383,9 @@ export function normalizarPregunta(raw, idxFallback = 0) {
   const temaFallback = TEMAS_COMPAT[idxFallback % TEMAS_COMPAT.length];
   const { moduloExtraido, temaExtraido, textoDato } = extraerModuloYDato(raw);
 
-  // Normalizar opciones a [{ texto, esCorrecta }]
-  const rawOpciones = Array.isArray(raw.opciones) ? raw.opciones : [];
+  const rawOpciones = Array.isArray(raw?.opciones) ? raw.opciones : [];
   const indiceCorrectaLegado =
-    typeof raw.correcta === 'number' ? raw.correcta : 0;
+    typeof raw?.correcta === 'number' ? raw.correcta : 0;
 
   let opcionesNormalizadas = rawOpciones.map((op, idx) => {
     if (op && typeof op === 'object' && 'texto' in op) {
@@ -160,7 +400,6 @@ export function normalizarPregunta(raw, idxFallback = 0) {
     };
   });
 
-  // Garantizar que al menos una opción esté marcada como correcta
   if (
     opcionesNormalizadas.length > 0 &&
     !opcionesNormalizadas.some((op) => op.esCorrecta)
@@ -182,14 +421,14 @@ export function normalizarPregunta(raw, idxFallback = 0) {
     : MODULO_DEFAULT;
 
   return {
-    id: raw.id ?? Date.now() + idxFallback,
+    id: raw?.id ?? Date.now() + idxFallback,
     modulo: moduloValido,
-    emoji: raw.emoji || temaFallback.emoji,
+    emoji: raw?.emoji || temaFallback.emoji,
     tema: temaExtraido || temaFallback.name,
-    pregunta: String(raw.pregunta ?? ''),
+    pregunta: String(raw?.pregunta ?? ''),
     opciones: opcionesNormalizadas,
     datoExtra: textoDato,
-    orden: typeof raw.orden === 'number' ? raw.orden : idxFallback,
+    orden: typeof raw?.orden === 'number' ? raw.orden : idxFallback,
   };
 }
 
@@ -218,7 +457,6 @@ export function seleccionarPreguntasPartida(
     ? moduloIdsOrSingle
     : [moduloIdsOrSingle || MODULO_DEFAULT];
 
-  // Agrupar y deduplicar preguntas disponibles por cada módulo elegido
   const vistosGlobalTexto = new Set();
   const vistosGlobalId = new Set();
   const bolsasPorModulo = [];
@@ -246,8 +484,6 @@ export function seleccionarPreguntasPartida(
     return [];
   }
 
-  // Reparto equitativo entre los módulos seleccionados (ej. 5+5 si elige 2 módulos, o 4+3+3 si elige los 3)
-  // Si algún módulo tiene menos preguntas que su cuota, completa con los restantes módulos seleccionados.
   const ordenBolsas = fisherYatesShuffle(bolsasPorModulo);
   const cursores = ordenBolsas.map(() => 0);
   const elegidas = [];
@@ -265,10 +501,8 @@ export function seleccionarPreguntasPartida(
     if (!agregoEnRonda) break;
   }
 
-  // Mezcla final Fisher-Yates para que el orden de aparición entre módulos también sea 100% aleatorio
   const seleccionadas = fisherYatesShuffle(elegidas);
 
-  // Mezclar opciones salvo que alguna dependa del orden fijo ("Todas las anteriores", "A y B", etc.)
   const DEPENDE_DE_ORDEN_REGEX =
     /\b(?:todas|ninguna)\s+las\s+anteriores\b|\bambas\s+son\s+correctas\b|\b[a-c]\s+y\s+[b-d]\b/i;
 
@@ -283,105 +517,511 @@ export function seleccionarPreguntasPartida(
   });
 }
 
-// Helper para obtener preguntas locales (respeta listas vacías si el admin vació el banco)
-const getLocales = () => {
+// ── Lectura y escritura local con doble respaldo (localStorage + IndexedDB) ──
+const leerLocalStorageSincrono = () => {
+  if (!hasLocalStorage()) return null;
   try {
     const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (saved !== null) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        return parsed.map((p, i) => normalizarPregunta(p, i));
+        return parsed
+          .filter((p) => !esFilaArchivada(p))
+          .map((p, i) => normalizarPregunta(p, i));
+      }
+    }
+    for (const oldKey of LEGACY_LOCAL_KEYS) {
+      const legacyRaw = localStorage.getItem(oldKey);
+      if (legacyRaw) {
+        const parsedLegacy = JSON.parse(legacyRaw);
+        if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
+          return parsedLegacy
+            .filter((p) => !esFilaArchivada(p))
+            .map((p, i) => normalizarPregunta(p, i));
+        }
       }
     }
   } catch (e) {
     console.warn('Error leyendo cache local de preguntas:', e);
   }
+  return null;
+};
+
+const getLocales = () => {
+  const locales = leerLocalStorageSincrono();
+  if (locales !== null) return locales;
   return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
 };
 
-// Helper para guardar preguntas locales
-const saveLocales = (preguntas) => {
-  const normalizadas = preguntas.map((p, i) => normalizarPregunta(p, i));
-  try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalizadas));
-  } catch (e) {
-    console.warn('Error guardando preguntas en localStorage:', e);
+async function getLocalesConRespaldoAsync() {
+  const desdeLs = leerLocalStorageSincrono();
+  if (desdeLs !== null) {
+    return desdeLs;
   }
+
+  // Si localStorage fue vaciado por el navegador de la tablet/celular, recuperar desde IndexedDB
+  const snap = await leerSnapshotIndexedDB();
+  if (snap && Array.isArray(snap.preguntas) && snap.preguntas.length > 0) {
+    if (hasLocalStorage()) {
+      try {
+        if (snap.modulosConfigRaw && !localStorage.getItem(MODULOS_CONFIG_STORAGE_KEY)) {
+          localStorage.setItem(MODULOS_CONFIG_STORAGE_KEY, snap.modulosConfigRaw);
+        }
+        if (snap.pendientesRaw && !localStorage.getItem(PENDING_MODULES_KEY)) {
+          localStorage.setItem(PENDING_MODULES_KEY, snap.pendientesRaw);
+        }
+        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snap.preguntas));
+      } catch {
+        // ignore
+      }
+    }
+    return snap.preguntas
+      .filter((p) => !esFilaArchivada(p))
+      .map((p, i) => normalizarPregunta(p, i));
+  }
+
+  return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
+}
+
+const saveLocales = (preguntas) => {
+  const normalizadas = (preguntas || [])
+    .filter((p) => !esFilaArchivada(p))
+    .map((p, i) => normalizarPregunta(p, i));
+  if (hasLocalStorage()) {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(normalizadas));
+    } catch (e) {
+      console.warn('Error guardando preguntas en localStorage:', e);
+    }
+  }
+  // Espejo no bloqueante en IndexedDB
+  guardarSnapshotIndexedDB(normalizadas);
   return normalizadas;
 };
 
-// Serializador estricto a las 6 columnas originales garantizadas de la tabla `preguntas` en Supabase:
-// (emoji, pregunta, opciones, correcta, dato, orden) — sin enviar `tema`, `modulo` ni `datoExtra` como columnas
-// para que Supabase NUNCA rechace el INSERT/UPDATE aunque no se hayan agregado columnas nuevas en SQL.
-function serializarParaSupabase6Columnas(preguntaNorm, metaModuloOpcional = null) {
+// Migrar bandera global antigua (`epas_preguntas_local_unsynced`) a la cola granular por módulo
+function migrarBanderaGlobalPendienteSiExiste() {
+  if (!hasLocalStorage()) return;
+  try {
+    if (localStorage.getItem(LEGACY_OVERRIDE_FLAG) === 'true') {
+      const locales = leerLocalStorageSincrono();
+      if (Array.isArray(locales) && locales.length > 0) {
+        const modsPresentes = new Set(locales.map((p) => p.modulo));
+        for (const modId of modsPresentes) {
+          marcarModuloPendiente(modId, null);
+        }
+      }
+      localStorage.removeItem(LEGACY_OVERRIDE_FLAG);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+// ── Identificación de IDs reales de Supabase (enteros seriales o UUIDs) vs IDs temporales locales ──
+function esIdDeSupabase(id) {
+  if (
+    typeof id === 'number' &&
+    Number.isFinite(id) &&
+    id > 0 &&
+    id < 1000000000000
+  ) {
+    return true;
+  }
+  if (
+    typeof id === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+// ── Serializadores en cascada para máxima compatibilidad con cualquier esquema de tabla `preguntas` en Supabase ──
+function construirDatoConTags(preguntaNorm, metaModuloOpcional = null) {
+  const temaSafe = (preguntaNorm.tema || 'Curiosidades').replace(/[\]|]/g, '');
+  const metaPrefix = metaModuloOpcional
+    ? `[modmeta_u:${encodeURIComponent(JSON.stringify(metaModuloOpcional))}] `
+    : '';
+  return `[mod:${preguntaNorm.modulo}|tema:${temaSafe}] ${metaPrefix}${preguntaNorm.datoExtra || ''}`.trim();
+}
+
+// Nivel 1: Esquema original exacto de 7 columnas del proyecto en Supabase:
+// (emoji, tema, pregunta, opciones: string[], correcta: int, dato: text, orden: int)
+function serializarParaSupabase7Columnas(
+  preguntaNorm,
+  orden,
+  metaModuloOpcional = null
+) {
   const idxCorrecta = Math.max(
     0,
     preguntaNorm.opciones.findIndex((o) => o.esCorrecta)
   );
-  const temaSafe = (preguntaNorm.tema || 'Curiosidades').replace(/[\]|]/g, '');
-  const metaPrefix = metaModuloOpcional
-    ? `[modmeta:${JSON.stringify(metaModuloOpcional)}] `
-    : '';
-  const datoConModulo =
-    `[mod:${preguntaNorm.modulo}|tema:${temaSafe}] ${metaPrefix}${preguntaNorm.datoExtra || ''}`.trim();
   return {
-    emoji: preguntaNorm.emoji,
+    emoji: preguntaNorm.emoji || '💧',
+    tema: preguntaNorm.tema || 'Curiosidades',
     pregunta: preguntaNorm.pregunta,
     opciones: preguntaNorm.opciones.map((o) => o.texto),
     correcta: idxCorrecta,
-    dato: datoConModulo,
-    orden: preguntaNorm.orden ?? 0,
+    dato: construirDatoConTags(preguntaNorm, metaModuloOpcional),
+    orden: orden ?? preguntaNorm.orden ?? 0,
   };
 }
 
+// Nivel 2: Esquema de 6 columnas (por si `tema` no existe en la tabla `preguntas`)
+function serializarParaSupabase6Columnas(
+  preguntaNorm,
+  orden,
+  metaModuloOpcional = null
+) {
+  const fila = serializarParaSupabase7Columnas(
+    preguntaNorm,
+    orden,
+    metaModuloOpcional
+  );
+  delete fila.tema;
+  return fila;
+}
+
+// Nivel 3: Esquema extendido moderno (si se crearon columnas nativas `modulo` y `datoExtra`)
+function serializarParaSupabaseExtendido(
+  preguntaNorm,
+  orden,
+  metaModuloOpcional = null
+) {
+  return {
+    modulo: preguntaNorm.modulo,
+    emoji: preguntaNorm.emoji || '💧',
+    tema: preguntaNorm.tema || 'Curiosidades',
+    pregunta: preguntaNorm.pregunta,
+    opciones: preguntaNorm.opciones,
+    datoExtra: construirDatoConTags(preguntaNorm, metaModuloOpcional),
+    orden: orden ?? preguntaNorm.orden ?? 0,
+  };
+}
+
+// Inserta un lote en Supabase verificando con `.select()` que realmente se hayan persistido las filas
 async function insertarLoteSupabase(
   listaNormalizada,
   ordenBase = 0,
-  metaModuloOpcional = null
+  metaPorModuloOverride = null
 ) {
-  if (!supabase || listaNormalizada.length === 0) return false;
+  if (!supabase) return { ok: false, rows: [], error: 'Sin conexión a Supabase' };
+  if (listaNormalizada.length === 0) return { ok: true, rows: [], error: null };
 
-  // Intento 1: esquema extendido (por si la tabla tiene columnas nuevas)
-  const payloadNuevo = listaNormalizada.map((norm, idx) => ({
-    modulo: norm.modulo,
-    emoji: norm.emoji,
-    tema: norm.tema,
-    pregunta: norm.pregunta,
-    opciones: norm.opciones,
-    datoExtra: norm.datoExtra,
-    orden: ordenBase + idx,
-  }));
-
-  let { error } = await supabase.from('preguntas').insert(payloadNuevo);
-  if (error) {
-    // Intento 2: esquema exacto de 6 columnas originales de Supabase (emoji, pregunta, opciones, correcta, dato, orden)
-    const payload6Cols = listaNormalizada.map((norm, idx) => ({
-      ...serializarParaSupabase6Columnas(
-        norm,
-        idx === 0 ? metaModuloOpcional : null
-      ),
-      orden: ordenBase + idx,
-    }));
-    ({ error } = await supabase.from('preguntas').insert(payload6Cols));
-    if (error) {
-      console.error('Error al insertar lote en Supabase:', error.message);
+  // Adjuntamos la metadata vigente del módulo en todas las filas del lote (es ~180 bytes en `dato` TEXT y se limpia al leer),
+  // garantizando que aunque se borre o edite la primera pregunta jamás se pierdan el título, explicación o habilitación del módulo.
+  const cacheMetaModulo = {};
+  const resolverMeta = (modId) => {
+    if (!cacheMetaModulo[modId]) {
+      const override =
+        metaPorModuloOverride && metaPorModuloOverride[modId]
+          ? metaPorModuloOverride[modId]
+          : null;
+      cacheMetaModulo[modId] = obtenerMetaActualParaTag(modId, override);
     }
+    return cacheMetaModulo[modId];
+  };
+
+  // Intento 1: 7 columnas originales de Supabase (`emoji, tema, pregunta, opciones, correcta, dato, orden`)
+  const payload7Cols = listaNormalizada.map((norm, idx) =>
+    serializarParaSupabase7Columnas(
+      norm,
+      ordenBase + idx,
+      resolverMeta(norm.modulo)
+    )
+  );
+
+  let { data: inserted, error } = await supabase
+    .from('preguntas')
+    .insert(payload7Cols)
+    .select();
+
+  if (!error && Array.isArray(inserted) && inserted.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return { ok: true, rows: inserted, error: null };
   }
-  return !error;
+
+  // Intento 2: 6 columnas sin `tema`
+  const payload6Cols = listaNormalizada.map((norm, idx) =>
+    serializarParaSupabase6Columnas(
+      norm,
+      ordenBase + idx,
+      resolverMeta(norm.modulo)
+    )
+  );
+
+  const res6 = await supabase.from('preguntas').insert(payload6Cols).select();
+  if (!res6.error && Array.isArray(res6.data) && res6.data.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return { ok: true, rows: res6.data, error: null };
+  }
+
+  // Intento 3: Esquema extendido (`modulo, emoji, tema, pregunta, opciones, datoExtra, orden`)
+  const payloadExt = listaNormalizada.map((norm, idx) =>
+    serializarParaSupabaseExtendido(
+      norm,
+      ordenBase + idx,
+      resolverMeta(norm.modulo)
+    )
+  );
+
+  const resExt = await supabase.from('preguntas').insert(payloadExt).select();
+  if (!resExt.error && Array.isArray(resExt.data) && resExt.data.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return { ok: true, rows: resExt.data, error: null };
+  }
+
+  const msgError =
+    error?.message ||
+    res6.error?.message ||
+    resExt.error?.message ||
+    'Supabase no devolvió filas insertadas (verificar permisos RLS en tabla preguntas)';
+  console.error('Error al insertar lote en Supabase:', msgError);
+  return { ok: false, rows: [], error: msgError };
 }
 
-// ── Obtener todas las preguntas ──
-export async function getPreguntas() {
-  if (!supabase) return getLocales();
+// Elimina filas antiguas en Supabase por ID; si RLS impide DELETE pero permite UPDATE, las marca como archivadas
+async function eliminarOArchivarFilasSupabase(ids) {
+  if (!supabase || !Array.isArray(ids) || ids.length === 0) return true;
+  const idsValidos = ids.filter(esIdDeSupabase);
+  if (idsValidos.length === 0) return true;
 
-  // Si hubo un guardado local reciente que Supabase rechazó (ej. por RLS o sin red),
-  // NO pisar el localStorage del administrador con datos viejos de Supabase.
   try {
-    if (localStorage.getItem(LOCAL_OVERRIDE_FLAG) === 'true') {
-      return getLocales();
+    const { data: deletedRows, error } = await supabase
+      .from('preguntas')
+      .delete()
+      .in('id', idsValidos)
+      .select();
+
+    const borradosSet = new Set((deletedRows || []).map((r) => String(r.id)));
+    const restantes = idsValidos.filter((id) => !borradosSet.has(String(id)));
+
+    if (!error && restantes.length === 0) {
+      return true;
     }
-  } catch {
-    // continuar
+
+    // Respaldo: si RLS bloqueó DELETE (0 filas borradas), archivar vía UPDATE para que no reaparezcan duplicadas
+    if (restantes.length > 0) {
+      const { data: archivadas1 } = await supabase
+        .from('preguntas')
+        .update({ dato: '[mod:__archivado__]' })
+        .in('id', restantes)
+        .select();
+
+      if (Array.isArray(archivadas1) && archivadas1.length === restantes.length) {
+        return true;
+      }
+
+      const { data: archivadas2 } = await supabase
+        .from('preguntas')
+        .update({ modulo: '__archivado__', datoExtra: '[mod:__archivado__]' })
+        .in('id', restantes)
+        .select();
+
+      return (
+        Array.isArray(archivadas2) && archivadas2.length === restantes.length
+      );
+    }
+  } catch (e) {
+    console.error('Error eliminando filas antiguas en Supabase:', e);
+  }
+  return false;
+}
+
+// Actualiza una fila individual en Supabase probando los 3 esquemas con `.select()`
+async function actualizarFilaSupabase(id, normalizada, metaOverride = null) {
+  if (!supabase || !esIdDeSupabase(id)) return false;
+  const meta = obtenerMetaActualParaTag(normalizada.modulo, metaOverride);
+
+  const p7 = serializarParaSupabase7Columnas(normalizada, normalizada.orden, meta);
+  delete p7.orden;
+  let { data: rows, error } = await supabase
+    .from('preguntas')
+    .update(p7)
+    .eq('id', id)
+    .select();
+
+  if (!error && Array.isArray(rows) && rows.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return true;
+  }
+
+  const p6 = serializarParaSupabase6Columnas(normalizada, normalizada.orden, meta);
+  delete p6.orden;
+  const res6 = await supabase
+    .from('preguntas')
+    .update(p6)
+    .eq('id', id)
+    .select();
+  if (!res6.error && Array.isArray(res6.data) && res6.data.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return true;
+  }
+
+  const pExt = serializarParaSupabaseExtendido(normalizada, normalizada.orden, meta);
+  delete pExt.orden;
+  const resExt = await supabase
+    .from('preguntas')
+    .update(pExt)
+    .eq('id', id)
+    .select();
+  if (!resExt.error && Array.isArray(resExt.data) && resExt.data.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return true;
+  }
+
+  return false;
+}
+
+// ── Sincronizador automático de módulos pendientes hacia Supabase (no destructivo) ──
+let promesaSincronizacionEnCurso = null;
+
+export async function sincronizarModulosPendientes() {
+  if (!supabase) return { ok: false, sincronizados: [], pendientes: Object.keys(leerModulosPendientes()) };
+  if (promesaSincronizacionEnCurso) return promesaSincronizacionEnCurso;
+
+  promesaSincronizacionEnCurso = (async () => {
+    migrarBanderaGlobalPendienteSiExiste();
+    const mapaPendientes = leerModulosPendientes();
+    const modulosIds = Object.keys(mapaPendientes);
+    if (modulosIds.length === 0) {
+      return { ok: true, sincronizados: [], pendientes: [] };
+    }
+
+    const locales = await getLocalesConRespaldoAsync();
+    const sincronizados = [];
+
+    try {
+      const { data: remotasCrudas, error: errSelect } = await supabase
+        .from('preguntas')
+        .select('*')
+        .order('orden', { ascending: true });
+
+      if (errSelect || !Array.isArray(remotasCrudas)) {
+        return {
+          ok: false,
+          sincronizados: [],
+          pendientes: Object.keys(leerModulosPendientes()),
+          error: errSelect?.message || 'No se pudo consultar Supabase',
+        };
+      }
+
+      const remotasActivas = remotasCrudas.filter((r) => !esFilaArchivada(r));
+      let maxOrden = remotasCrudas.reduce(
+        (max, r) => Math.max(max, typeof r.orden === 'number' ? r.orden : 0),
+        -1
+      );
+
+      for (const modId of modulosIds) {
+        const preguntasLocalesMod = locales.filter((p) => p.modulo === modId);
+        const idsRemotosViejos = remotasActivas
+          .filter((raw, idx) => {
+            const { moduloExtraido } = extraerModuloYDato(raw, false);
+            const modNorm = MODULOS.some((m) => m.id === moduloExtraido)
+              ? moduloExtraido
+              : MODULO_DEFAULT;
+            void idx;
+            return modNorm === modId;
+          })
+          .map((raw) => raw.id)
+          .filter(esIdDeSupabase);
+
+        if (preguntasLocalesMod.length > 0) {
+          // 1° Insertar primero las preguntas nuevas antes de borrar las anteriores
+          const resIns = await insertarLoteSupabase(
+            preguntasLocalesMod,
+            maxOrden + 1
+          );
+          if (!resIns.ok) {
+            marcarModuloPendiente(modId, resIns.error);
+            continue;
+          }
+          maxOrden += preguntasLocalesMod.length;
+
+          // 2° Solo tras confirmar la inserción, eliminar/archivar las anteriores del módulo
+          if (idsRemotosViejos.length > 0) {
+            await eliminarOArchivarFilasSupabase(idsRemotosViejos);
+          }
+          limpiarModuloPendiente(modId);
+          sincronizados.push(modId);
+        } else {
+          // El administrador vació intencionalmente este módulo
+          const okDel = await eliminarOArchivarFilasSupabase(idsRemotosViejos);
+          if (okDel) {
+            limpiarModuloPendiente(modId);
+            sincronizados.push(modId);
+          }
+        }
+      }
+    } catch (e) {
+      console.error('Error sincronizando módulos pendientes:', e);
+    }
+
+    const restantes = Object.keys(leerModulosPendientes());
+    return {
+      ok: restantes.length === 0,
+      sincronizados,
+      pendientes: restantes,
+    };
+  })();
+
+  try {
+    return await promesaSincronizacionEnCurso;
+  } finally {
+    promesaSincronizacionEnCurso = null;
+  }
+}
+
+// ── Persistir cambios de título, descripción o habilitación de un módulo también en Supabase ──
+export async function guardarMetaModuloEnNube(moduloId, cambiosMeta) {
+  const actualizados = saveModuloMeta(moduloId, cambiosMeta);
+  const locales = getLocales();
+  // Actualizar snapshot en IndexedDB con la nueva configuración de módulos
+  guardarSnapshotIndexedDB(locales);
+
+  if (!supabase) return actualizados;
+
+  try {
+    const { data: remotas } = await supabase
+      .from('preguntas')
+      .select('*')
+      .order('orden', { ascending: true });
+
+    if (Array.isArray(remotas) && remotas.length > 0) {
+      const filasModulo = remotas
+        .filter((r) => !esFilaArchivada(r))
+        .filter((raw) => {
+          const { moduloExtraido } = extraerModuloYDato(raw, false);
+          const modNorm = MODULOS.some((m) => m.id === moduloExtraido)
+            ? moduloExtraido
+            : MODULO_DEFAULT;
+          return modNorm === moduloId;
+        });
+
+      if (filasModulo.length > 0) {
+        const primera = filasModulo[0];
+        const normPrimera = normalizarPregunta(primera, 0);
+        await actualizarFilaSupabase(primera.id, normPrimera);
+      }
+    }
+  } catch (e) {
+    console.warn('No se pudo replicar metadata del módulo en Supabase:', e);
+  }
+
+  return actualizados;
+}
+
+// ── Obtener todas las preguntas (combina Supabase con cualquier módulo local pendiente sin perder datos) ──
+export async function getPreguntas() {
+  migrarBanderaGlobalPendienteSiExiste();
+  const locales = await getLocalesConRespaldoAsync();
+
+  if (!supabase) return locales;
+
+  // Si existen módulos pendientes de sincronizar, intentar subirlos ahora mismo
+  if (Object.keys(leerModulosPendientes()).length > 0) {
+    await sincronizarModulosPendientes();
   }
 
   try {
@@ -391,23 +1031,60 @@ export async function getPreguntas() {
       .order('orden', { ascending: true });
 
     if (error || !data) {
-      console.warn('Usando respaldo local por error en Supabase');
-      return getLocales();
+      console.warn('Usando respaldo local por error en Supabase:', error?.message);
+      return locales;
     }
-    if (data.length === 0) {
-      return getLocales();
+
+    const activasRemotas = data.filter((r) => !esFilaArchivada(r));
+    const pendientes = leerModulosPendientes();
+    const idsModulosPendientes = new Set(Object.keys(pendientes));
+
+    if (activasRemotas.length === 0 && idsModulosPendientes.size === 0) {
+      return locales;
     }
-    const normalizadas = data.map((p, i) => normalizarPregunta(p, i));
-    saveLocales(normalizadas);
-    return normalizadas;
+
+    const normalizadasRemotas = activasRemotas.map((p, i) =>
+      normalizarPregunta(p, i)
+    );
+    ultimaSincronizacionExitosaTs = Date.now();
+
+    // Si algún módulo puntual aún quedó pendiente (ej. sin red o RLS), conservar sus preguntas locales intactas
+    // sin perder las preguntas de los demás módulos que sí están en Supabase.
+    if (idsModulosPendientes.size > 0) {
+      const remotasDeModulosSincronizados = normalizadasRemotas.filter(
+        (p) => !idsModulosPendientes.has(p.modulo)
+      );
+      const localesDeModulosPendientes = locales.filter((p) =>
+        idsModulosPendientes.has(p.modulo)
+      );
+      const fusionadas = [
+        ...remotasDeModulosSincronizados,
+        ...localesDeModulosPendientes,
+      ].map((p, idx) => ({ ...p, orden: idx }));
+      return saveLocales(fusionadas);
+    }
+
+    return saveLocales(normalizadasRemotas);
   } catch {
-    return getLocales();
+    return locales;
   }
 }
 
 // ── Añadir pregunta a un módulo ──
 export async function addPregunta(nueva) {
   const normalizada = normalizarPregunta(nueva);
+  const localesPrevias = await getLocalesConRespaldoAsync();
+
+  // Al agregar una pregunta a un módulo, asegurar que quede habilitado
+  saveModuloMeta(normalizada.modulo, { habilitado: true });
+
+  // Guardar primero en local + IndexedDB como red de seguridad inmediata
+  const conIdLocal = {
+    ...normalizada,
+    id: Date.now() + Math.floor(Math.random() * 1000),
+    orden: localesPrevias.length,
+  };
+  const bancoLocalActualizado = saveLocales([...localesPrevias, conIdLocal]);
 
   if (supabase) {
     try {
@@ -417,209 +1094,246 @@ export async function addPregunta(nueva) {
       const maxOrden =
         actuales?.reduce((max, p) => Math.max(max, p.orden || 0), -1) ?? -1;
 
-      const ok = await insertarLoteSupabase([normalizada], maxOrden + 1);
-      if (ok) {
-        try {
-          localStorage.removeItem(LOCAL_OVERRIDE_FLAG);
-        } catch {
-          // ignore
-        }
+      const res = await insertarLoteSupabase([normalizada], maxOrden + 1);
+      if (res.ok) {
+        limpiarModuloPendiente(normalizada.modulo);
         return getPreguntas();
       }
+      marcarModuloPendiente(normalizada.modulo, res.error);
     } catch (e) {
       console.error(e);
-    }
-    try {
-      localStorage.setItem(LOCAL_OVERRIDE_FLAG, 'true');
-    } catch {
-      // ignore
+      marcarModuloPendiente(normalizada.modulo, e?.message || 'Error de red');
     }
   }
 
-  // Fallback Local
-  const locales = getLocales();
-  const actualizada = [
-    ...locales,
-    { ...normalizada, id: Date.now() + Math.floor(Math.random() * 1000), orden: locales.length },
-  ];
-  return saveLocales(actualizada);
+  return bancoLocalActualizado;
 }
 
 // ── Importar / cargar lote de preguntas en un módulo específico (modo: 'agregar' | 'reemplazar') ──
+// Operación NO DESTRUCTIVA: guarda de inmediato en localStorage + IndexedDB, inserta primero las nuevas en Supabase
+// y recién después elimina las anteriores del módulo si corresponde.
 export async function importarPreguntasEnModulo(
   moduloId,
   nuevasPreguntas,
   modo = 'agregar',
   metaModuloOpcional = null
 ) {
-  if (metaModuloOpcional) {
-    saveModuloMeta(moduloId, metaModuloOpcional);
+  const cambiosMeta = metaModuloOpcional
+    ? { ...metaModuloOpcional, habilitado: true }
+    : nuevasPreguntas.length > 0
+      ? { habilitado: true }
+      : null;
+
+  if (cambiosMeta) {
+    saveModuloMeta(moduloId, cambiosMeta);
   }
 
   const loteNormalizado = nuevasPreguntas.map((p, i) =>
     normalizarPregunta({ ...p, modulo: moduloId }, i)
   );
 
-  if (modo === 'reemplazar') {
-    await clearPreguntasModulo(moduloId);
-  }
-
-  if (supabase) {
-    try {
-      const { data: actuales } = await supabase
-        .from('preguntas')
-        .select('orden');
-      const maxOrden =
-        actuales?.reduce((max, p) => Math.max(max, p.orden || 0), -1) ?? -1;
-
-      const ok = await insertarLoteSupabase(
-        loteNormalizado,
-        maxOrden + 1,
-        metaModuloOpcional
-      );
-      if (ok) {
-        try {
-          localStorage.removeItem(LOCAL_OVERRIDE_FLAG);
-        } catch {
-          // ignore
-        }
-        return getPreguntas();
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    try {
-      localStorage.setItem(LOCAL_OVERRIDE_FLAG, 'true');
-    } catch {
-      // ignore
-    }
-  }
-
-  const locales = getLocales();
-  const base =
+  // 1° Persistir inmediatamente el estado completo en localStorage + IndexedDB antes de cualquier llamada de red
+  const localesActuales = await getLocalesConRespaldoAsync();
+  const baseLocal =
     modo === 'reemplazar'
-      ? locales.filter((p) => p.modulo !== moduloId)
-      : locales;
-  const conIds = loteNormalizado.map((p, idx) => ({
+      ? localesActuales.filter((p) => p.modulo !== moduloId)
+      : localesActuales;
+  const loteConIdsLocales = loteNormalizado.map((p, idx) => ({
     ...p,
     id: Date.now() + idx,
-    orden: base.length + idx,
+    orden: baseLocal.length + idx,
   }));
-  return saveLocales([...base, ...conIds]);
+  const bancoLocalSeguro = saveLocales([...baseLocal, ...loteConIdsLocales]);
+
+  // 2° Persistir en Supabase de forma atómica (insertar nuevas -> verificar -> recién ahí borrar antiguas del módulo)
+  if (supabase) {
+    try {
+      const { data: remotasCrudas, error: errSelect } = await supabase
+        .from('preguntas')
+        .select('*')
+        .order('orden', { ascending: true });
+
+      if (errSelect || !Array.isArray(remotasCrudas)) {
+        marcarModuloPendiente(
+          moduloId,
+          errSelect?.message || 'No se pudo conectar con Supabase'
+        );
+        return bancoLocalSeguro;
+      }
+
+      const maxOrden = remotasCrudas.reduce(
+        (max, p) => Math.max(max, typeof p.orden === 'number' ? p.orden : 0),
+        -1
+      );
+
+      const idsAntiguosModulo =
+        modo === 'reemplazar'
+          ? remotasCrudas
+              .filter((r) => !esFilaArchivada(r))
+              .filter((raw) => {
+                const { moduloExtraido } = extraerModuloYDato(raw, false);
+                const modNorm = MODULOS.some((m) => m.id === moduloExtraido)
+                  ? moduloExtraido
+                  : MODULO_DEFAULT;
+                return modNorm === moduloId;
+              })
+              .map((raw) => raw.id)
+              .filter(esIdDeSupabase)
+          : [];
+
+      const resInsert = await insertarLoteSupabase(
+        loteNormalizado,
+        maxOrden + 1,
+        cambiosMeta ? { [moduloId]: cambiosMeta } : null
+      );
+
+      if (!resInsert.ok) {
+        // Las preguntas nuevas quedan resguardadas en local + IndexedDB y las viejas de Supabase no se destruyeron
+        marcarModuloPendiente(moduloId, resInsert.error);
+        return bancoLocalSeguro;
+      }
+
+      if (idsAntiguosModulo.length > 0) {
+        await eliminarOArchivarFilasSupabase(idsAntiguosModulo);
+      }
+
+      limpiarModuloPendiente(moduloId);
+      return getPreguntas();
+    } catch (e) {
+      console.error('Error importando módulo en Supabase:', e);
+      marcarModuloPendiente(moduloId, e?.message || 'Error de red');
+    }
+  }
+
+  return bancoLocalSeguro;
 }
 
 // ── Vaciar únicamente las preguntas de un módulo específico ──
 export async function clearPreguntasModulo(moduloId) {
-  const localesRestantes = getLocales().filter((p) => p.modulo !== moduloId);
+  const localesActuales = await getLocalesConRespaldoAsync();
+  const localesRestantes = saveLocales(
+    localesActuales.filter((p) => p.modulo !== moduloId)
+  );
 
   if (supabase) {
     try {
-      const { data } = await supabase.from('preguntas').select('*');
-      if (Array.isArray(data) && data.length > 0) {
-        const idsDelModulo = data
-          .map((raw, i) => normalizarPregunta(raw, i))
-          .filter((p) => p.modulo === moduloId)
-          .map((p) => p.id)
-          .filter((id) => typeof id === 'number' && id < 1000000000000);
+      const { data, error } = await supabase.from('preguntas').select('*');
+      if (error || !Array.isArray(data)) {
+        marcarModuloPendiente(moduloId, error?.message || 'Error consultando Supabase');
+        return localesRestantes;
+      }
 
-        if (idsDelModulo.length > 0) {
-          await supabase.from('preguntas').delete().in('id', idsDelModulo);
+      const idsDelModulo = data
+        .filter((r) => !esFilaArchivada(r))
+        .filter((raw) => {
+          const { moduloExtraido } = extraerModuloYDato(raw, false);
+          const modNorm = MODULOS.some((m) => m.id === moduloExtraido)
+            ? moduloExtraido
+            : MODULO_DEFAULT;
+          return modNorm === moduloId;
+        })
+        .map((r) => r.id)
+        .filter(esIdDeSupabase);
+
+      if (idsDelModulo.length > 0) {
+        const okDel = await eliminarOArchivarFilasSupabase(idsDelModulo);
+        if (!okDel) {
+          marcarModuloPendiente(
+            moduloId,
+            'Supabase rechazó el borrado (verificar política DELETE/UPDATE en RLS)'
+          );
+          return localesRestantes;
         }
       }
+      limpiarModuloPendiente(moduloId);
     } catch (e) {
       console.error(e);
+      marcarModuloPendiente(moduloId, e?.message || 'Error de red');
     }
   }
 
-  return saveLocales(localesRestantes);
+  return localesRestantes;
 }
 
 // ── Restaurar preguntas base únicamente de un módulo específico ──
 export async function restaurarPreguntasModulo(moduloId) {
   const baseModulo = PREGUNTAS_DEFAULT.filter((p) => p.modulo === moduloId);
-  return importarPreguntasEnModulo(moduloId, baseModulo, 'reemplazar');
+  const metaDefault = MODULOS.find((m) => m.id === moduloId);
+  const metaRestore = metaDefault
+    ? {
+        titulo: metaDefault.titulo,
+        publico: metaDefault.publico,
+        descripcion: metaDefault.descripcion,
+        icono: metaDefault.icono,
+        habilitado: true,
+      }
+    : null;
+  return importarPreguntasEnModulo(moduloId, baseModulo, 'reemplazar', metaRestore);
 }
 
 // ── Actualizar pregunta ──
 export async function updatePregunta(id, cambios) {
   const normalizada = normalizarPregunta({ ...cambios, id });
+  const localesPrevias = await getLocalesConRespaldoAsync();
+  const bancoLocalActualizado = saveLocales(
+    localesPrevias.map((p) =>
+      p.id === id ? { ...normalizada, orden: p.orden } : p
+    )
+  );
 
-  if (supabase && typeof id === 'number' && id < 1000000000000) {
+  if (supabase && esIdDeSupabase(id)) {
     try {
-      const payloadNuevo = {
-        modulo: normalizada.modulo,
-        emoji: normalizada.emoji,
-        tema: normalizada.tema,
-        pregunta: normalizada.pregunta,
-        opciones: normalizada.opciones,
-        datoExtra: normalizada.datoExtra,
-      };
-
-      let { data: updatedRows, error } = await supabase
-        .from('preguntas')
-        .update(payloadNuevo)
-        .eq('id', id)
-        .select();
-
-      if (error) {
-        const fallbackPayload = serializarParaSupabase6Columnas(normalizada);
-        delete fallbackPayload.orden;
-        ({ data: updatedRows, error } = await supabase
-          .from('preguntas')
-          .update(fallbackPayload)
-          .eq('id', id)
-          .select());
-      }
-
-      if (!error && updatedRows && updatedRows.length > 0) {
-        try {
-          localStorage.removeItem(LOCAL_OVERRIDE_FLAG);
-        } catch {
-          // ignore
-        }
+      const ok = await actualizarFilaSupabase(id, normalizada);
+      if (ok) {
+        limpiarModuloPendiente(normalizada.modulo);
         return getPreguntas();
       }
+      marcarModuloPendiente(
+        normalizada.modulo,
+        'No se pudo actualizar la pregunta en Supabase'
+      );
     } catch (e) {
       console.error(e);
+      marcarModuloPendiente(normalizada.modulo, e?.message || 'Error de red');
     }
-    try {
-      localStorage.setItem(LOCAL_OVERRIDE_FLAG, 'true');
-    } catch {
-      // ignore
-    }
+  } else if (supabase) {
+    marcarModuloPendiente(normalizada.modulo, null);
+    await sincronizarModulosPendientes();
+    return getPreguntas();
   }
 
-  // Fallback Local
-  const locales = getLocales();
-  const actualizada = locales.map((p) =>
-    p.id === id ? { ...normalizada, orden: p.orden } : p
-  );
-  return saveLocales(actualizada);
+  return bancoLocalActualizado;
 }
 
 // ── Eliminar pregunta ──
 export async function deletePregunta(id) {
-  if (supabase && typeof id === 'number' && id < 1000000000000) {
+  const localesPrevias = await getLocalesConRespaldoAsync();
+  const objetivo = localesPrevias.find((p) => p.id === id);
+  const bancoLocalActualizado = saveLocales(
+    localesPrevias.filter((p) => p.id !== id)
+  );
+
+  if (supabase && esIdDeSupabase(id)) {
     try {
-      const { data: deletedRows, error } = await supabase
-        .from('preguntas')
-        .delete()
-        .eq('id', id)
-        .select();
-      if (!error && deletedRows && deletedRows.length > 0) {
-        const locales = getLocales().filter((p) => p.id !== id);
-        saveLocales(locales);
+      const ok = await eliminarOArchivarFilasSupabase([id]);
+      if (ok) {
         return getPreguntas();
+      }
+      if (objetivo?.modulo) {
+        marcarModuloPendiente(
+          objetivo.modulo,
+          'No se pudo eliminar la pregunta en Supabase'
+        );
       }
     } catch (e) {
       console.error(e);
+      if (objetivo?.modulo) {
+        marcarModuloPendiente(objetivo.modulo, e?.message || 'Error de red');
+      }
     }
   }
 
-  // Fallback Local
-  const locales = getLocales();
-  const actualizada = locales.filter((p) => p.id !== id);
-  return saveLocales(actualizada);
+  return bancoLocalActualizado;
 }
 
 // ── Reordenar pregunta dentro de su módulo ──
@@ -648,11 +1362,12 @@ export async function reorderPregunta(id, direccion, moduloId = null) {
   ];
 
   const final = nuevas.map((p, i) => ({ ...p, orden: i }));
+  const guardadasLocal = saveLocales(final);
 
   if (supabase) {
     try {
       for (const p of [final[idxGlobalA], final[idxGlobalB]]) {
-        if (typeof p.id === 'number' && p.id < 1000000000000) {
+        if (esIdDeSupabase(p.id)) {
           await supabase
             .from('preguntas')
             .update({ orden: p.orden })
@@ -664,29 +1379,101 @@ export async function reorderPregunta(id, direccion, moduloId = null) {
     }
   }
 
-  return saveLocales(final);
+  return guardadasLocal;
 }
 
 // ── Restaurar todas las predeterminadas ──
 export async function resetPreguntas() {
+  const normalizadas = PREGUNTAS_DEFAULT.map((p, i) =>
+    normalizarPregunta(p, i)
+  );
+
+  if (hasLocalStorage()) {
+    try {
+      localStorage.removeItem(MODULOS_CONFIG_STORAGE_KEY);
+      localStorage.removeItem(PENDING_MODULES_KEY);
+      localStorage.removeItem(LAST_SYNC_ERROR_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
   if (supabase) {
     try {
-      await supabase.from('preguntas').delete().neq('id', 0);
-      const normalizadas = PREGUNTAS_DEFAULT.map((p, i) =>
-        normalizarPregunta(p, i)
-      );
-      await insertarLoteSupabase(normalizadas, 0);
+      const { data: existentes } = await supabase.from('preguntas').select('id');
+      const idsViejos = (existentes || []).map((r) => r.id).filter(esIdDeSupabase);
+      const res = await insertarLoteSupabase(normalizadas, 0);
+      if (res.ok && idsViejos.length > 0) {
+        await eliminarOArchivarFilasSupabase(idsViejos);
+      }
     } catch (e) {
       console.error(e);
     }
   }
 
-  try {
-    localStorage.removeItem(LOCAL_STORAGE_KEY);
-  } catch {
-    // ignore
+  return saveLocales(normalizadas);
+}
+
+// ── Exportar e importar respaldo completo JSON (los 3 módulos + explicaciones + todas las preguntas) ──
+export async function exportarRespaldoCompleto() {
+  const preguntas = await getPreguntas();
+  const modulos = getModulosConfigurados();
+  return {
+    version: 2,
+    fechaExportacion: new Date().toISOString(),
+    modulos: modulos.map((m) => ({
+      id: m.id,
+      numero: m.numero,
+      titulo: m.titulo,
+      publico: m.publico,
+      descripcion: m.descripcion,
+      icono: m.icono,
+      habilitado: m.habilitado,
+    })),
+    preguntas: preguntas.map((p, idx) => ({
+      modulo: p.modulo,
+      emoji: p.emoji,
+      tema: p.tema,
+      pregunta: p.pregunta,
+      opciones: p.opciones,
+      datoExtra: p.datoExtra,
+      orden: idx,
+    })),
+  };
+}
+
+export async function importarRespaldoCompleto(respaldo) {
+  if (!respaldo || !Array.isArray(respaldo.preguntas)) {
+    throw new Error('El archivo de respaldo no contiene una lista válida de preguntas.');
   }
-  return PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i));
+
+  if (Array.isArray(respaldo.modulos)) {
+    for (const m of respaldo.modulos) {
+      if (m?.id && MODULOS.some((base) => base.id === m.id)) {
+        saveModuloMeta(m.id, {
+          titulo: m.titulo,
+          publico: m.publico,
+          descripcion: m.descripcion,
+          icono: m.icono,
+          habilitado: Boolean(m.habilitado),
+        });
+      }
+    }
+  }
+
+  const normalizadas = respaldo.preguntas.map((p, i) => normalizarPregunta(p, i));
+  saveLocales(normalizadas);
+
+  for (const mod of MODULOS) {
+    marcarModuloPendiente(mod.id, null);
+  }
+
+  if (supabase) {
+    await sincronizarModulosPendientes();
+    return getPreguntas();
+  }
+
+  return normalizadas;
 }
 
 // ── Registro y lectura de participaciones (Nombre + Correo + Puntaje + Tiempo + Módulo Jugado) ──
@@ -768,6 +1555,7 @@ export function compararParaRanking(a, b) {
 }
 
 function guardarParticipacionLocal(registro) {
+  if (!hasLocalStorage()) return;
   try {
     const raw = localStorage.getItem(PARTICIPACIONES_LOCAL_KEY);
     const lista = raw ? JSON.parse(raw) : [];
@@ -786,6 +1574,7 @@ function guardarParticipacionLocal(registro) {
 }
 
 function leerParticipacionesLocales() {
+  if (!hasLocalStorage()) return [];
   try {
     const raw = localStorage.getItem(PARTICIPACIONES_LOCAL_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
@@ -967,6 +1756,7 @@ export async function getEstadisticas() {
 // ── Eliminar participación (participante) ──
 export async function deleteParticipacion(id) {
   if (!supabase) {
+    if (!hasLocalStorage()) return false;
     try {
       const restantes = leerParticipacionesLocales().filter((p) => p.id !== id);
       localStorage.setItem(

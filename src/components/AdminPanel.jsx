@@ -3,7 +3,7 @@
 // + pestaña de Estadísticas. En cada módulo el administrador puede subir preguntas desde Word (.docx)
 // o armarlas/editarlas manualmente dentro del panel de ese módulo.
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   getPreguntas,
@@ -20,14 +20,17 @@ import {
   saveModulosGuardados,
   getModuloGuardado,
   normalizarPregunta,
-  tieneConexionNube,
+  getEstadoSincronizacion,
+  sincronizarModulosPendientes,
+  guardarMetaModuloEnNube,
+  exportarRespaldoCompleto,
+  importarRespaldoCompleto,
 } from '../utils/questionStorage';
 import {
   PREGUNTAS as PREGUNTAS_DEFAULT,
   MODULO_DEFAULT,
   PREGUNTAS_POR_PARTIDA,
   getModulosConfigurados,
-  saveModuloMeta,
 } from '../data/questions';
 import ImportModal from './ImportModal';
 
@@ -91,6 +94,13 @@ export default function AdminPanel({ onVolver }) {
     useState(null);
   const [showImport, setShowImport] = useState(false);
   const [toast, setToast] = useState(null);
+  const [syncInfo, setSyncInfo] = useState(() => getEstadoSincronizacion());
+  const [sincronizandoNube, setSincronizandoNube] = useState(false);
+  const backupInputRef = useRef(null);
+
+  const refrescarEstadoSync = useCallback(() => {
+    setSyncInfo(getEstadoSincronizacion());
+  }, []);
 
   const fetchData = useCallback(async () => {
     try {
@@ -102,7 +112,10 @@ export default function AdminPanel({ onVolver }) {
         normalizarPregunta(p, i)
       );
       setPreguntas(normalizadas);
+      setModulos(getModulosConfigurados());
+      setModulosActivosJuego(getModulosGuardados(normalizadas));
       setStats(sData);
+      setSyncInfo(getEstadoSincronizacion());
     } catch (error) {
       console.error(error);
       setPreguntas(PREGUNTAS_DEFAULT.map((p, i) => normalizarPregunta(p, i)));
@@ -124,7 +137,10 @@ export default function AdminPanel({ onVolver }) {
           normalizarPregunta(p, i)
         );
         setPreguntas(normalizadas);
+        setModulos(getModulosConfigurados());
+        setModulosActivosJuego(getModulosGuardados(normalizadas));
         setStats(sData);
+        setSyncInfo(getEstadoSincronizacion());
       } catch (error) {
         console.error(error);
         if (!cancelado) {
@@ -143,7 +159,7 @@ export default function AdminPanel({ onVolver }) {
 
   const showToast = (msg, tipo = 'success') => {
     setToast({ msg, tipo });
-    setTimeout(() => setToast(null), 2600);
+    setTimeout(() => setToast(null), 3600);
   };
 
   const moduloEnVista = useMemo(
@@ -212,12 +228,11 @@ export default function AdminPanel({ onVolver }) {
     setEditandoMetaModulo(true);
   };
 
-  const guardarMetaModulo = () => {
+  const guardarMetaModulo = async () => {
     if (!moduloEnVista) return;
     if (!metaForm.titulo.trim()) {
       return showToast('El módulo necesita un título', 'error');
     }
-    // Evitar dejar los 3 módulos deshabilitados al mismo tiempo
     const otrosHabilitados = modulos.some(
       (m) => m.id !== moduloEnVista.id && m.habilitado
     );
@@ -225,7 +240,7 @@ export default function AdminPanel({ onVolver }) {
       return showToast('Debe quedar al menos un módulo habilitado', 'error');
     }
 
-    const actualizados = saveModuloMeta(moduloEnVista.id, {
+    const actualizados = await guardarMetaModuloEnNube(moduloEnVista.id, {
       titulo: metaForm.titulo.trim(),
       publico: metaForm.publico.trim(),
       descripcion: metaForm.descripcion.trim(),
@@ -234,7 +249,6 @@ export default function AdminPanel({ onVolver }) {
     });
     setModulos(actualizados);
 
-    // Si deshabilitaron un módulo que estaba seleccionado en la trivia, quitarlo de la selección activa
     if (!metaForm.habilitado && modulosActivosJuego.includes(moduloEnVista.id)) {
       const restantes = modulosActivosJuego.filter(
         (id) => id !== moduloEnVista.id
@@ -248,10 +262,11 @@ export default function AdminPanel({ onVolver }) {
     }
 
     setEditandoMetaModulo(false);
-    showToast('✅ Configuración del módulo actualizada');
+    refrescarEstadoSync();
+    showToast('✅ Configuración del módulo guardada');
   };
 
-  const toggleHabilitadoRapido = () => {
+  const toggleHabilitadoRapido = async () => {
     if (!moduloEnVista) return;
     const nuevoEstado = !moduloEnVista.habilitado;
     const otrosHabilitados = modulos.some(
@@ -260,7 +275,7 @@ export default function AdminPanel({ onVolver }) {
     if (!nuevoEstado && !otrosHabilitados) {
       return showToast('Debe quedar al menos un módulo habilitado', 'error');
     }
-    const actualizados = saveModuloMeta(moduloEnVista.id, {
+    const actualizados = await guardarMetaModuloEnNube(moduloEnVista.id, {
       habilitado: nuevoEstado,
     });
     setModulos(actualizados);
@@ -275,9 +290,10 @@ export default function AdminPanel({ onVolver }) {
       );
       setModulosActivosJuego(fallback);
     }
+    refrescarEstadoSync();
     showToast(
       nuevoEstado
-        ? `✅ ${moduloEnVista.titulo} habilitado en Configuración`
+        ? `✅ ${moduloEnVista.titulo} habilitado en la Trivia`
         : `⏸️ ${moduloEnVista.titulo} ocultado del selector público`
     );
   };
@@ -321,11 +337,16 @@ export default function AdminPanel({ onVolver }) {
           ? await addPregunta(payload)
           : await updatePregunta(editando, payload);
       setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
+      setModulos(getModulosConfigurados());
       setEditando(null);
+      const estado = getEstadoSincronizacion();
+      setSyncInfo(estado);
       showToast(
-        editando === 'nueva'
-          ? '✅ Pregunta agregada al módulo'
-          : '✅ Pregunta actualizada'
+        estado.conectadoNube && !estado.sincronizado
+          ? '⚠️ Pregunta guardada en este dispositivo (pendiente de sincronizar con Supabase)'
+          : editando === 'nueva'
+            ? '✅ Pregunta guardada permanentemente en el módulo'
+            : '✅ Pregunta actualizada permanentemente'
       );
     } catch {
       showToast('❌ Error al guardar la pregunta', 'error');
@@ -346,6 +367,7 @@ export default function AdminPanel({ onVolver }) {
     setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
     setConfirmDelete(null);
     setLoading(false);
+    refrescarEstadoSync();
     showToast('🗑️ Pregunta eliminada del módulo');
   };
 
@@ -364,19 +386,29 @@ export default function AdminPanel({ onVolver }) {
         modoCarga,
         metaParaGuardar
       );
-      if (metaParaGuardar) {
-        const actualizados = saveModuloMeta(moduloDestinoId, metaParaGuardar);
-        setModulos(actualizados);
-      } else {
-        setModulos(getModulosConfigurados());
-      }
-      setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
+      const modulosActualizados = getModulosConfigurados();
+      setModulos(modulosActualizados);
+      const normalizadas = nuevas.map((p, i) => normalizarPregunta(p, i));
+      setPreguntas(normalizadas);
+      setModulosActivosJuego(getModulosGuardados(normalizadas));
       setActiveTab(moduloDestinoId);
-      showToast(
-        metaParaGuardar
-          ? `✨ Explicación y ${lotePreguntas.length} preguntas guardadas en el módulo!`
-          : `✨ Se cargaron ${lotePreguntas.length} preguntas en el módulo!`
-      );
+      const estado = getEstadoSincronizacion();
+      setSyncInfo(estado);
+
+      if (estado.conectadoNube && estado.sincronizado) {
+        showToast(
+          `☁️ ¡${lotePreguntas.length} preguntas guardadas permanentemente en la nube (Supabase)!`
+        );
+      } else if (!estado.conectadoNube) {
+        showToast(
+          `💻 ${lotePreguntas.length} preguntas guardadas en este navegador (subilas en epas-beta.vercel.app/#admin para compartir en la nube)`
+        );
+      } else {
+        showToast(
+          `⚠️ ${lotePreguntas.length} preguntas guardadas en este dispositivo (pendiente nube: ${estado.ultimoError || 'reintentar'})`,
+          'error'
+        );
+      }
     } catch {
       showToast('❌ Error al importar el archivo Word', 'error');
     } finally {
@@ -391,6 +423,7 @@ export default function AdminPanel({ onVolver }) {
     setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
     setConfirmClearModulo(false);
     setLoading(false);
+    refrescarEstadoSync();
     showToast(`🗑️ Se vaciaron las preguntas de ${moduloEnVista.titulo}`);
   };
 
@@ -398,10 +431,77 @@ export default function AdminPanel({ onVolver }) {
     if (!moduloEnVista) return;
     setLoading(true);
     const nuevas = await restaurarPreguntasModulo(moduloEnVista.id);
+    setModulos(getModulosConfigurados());
     setPreguntas(nuevas.map((p, i) => normalizarPregunta(p, i)));
     setConfirmRestoreModulo(false);
     setLoading(false);
+    refrescarEstadoSync();
     showToast(`🔄 Banco sugerido cargado en ${moduloEnVista.titulo}`);
+  };
+
+  const handleForzarSincronizacionNube = async () => {
+    setSincronizandoNube(true);
+    try {
+      const res = await sincronizarModulosPendientes();
+      await fetchData();
+      if (res.ok) {
+        showToast('☁️ ¡Todos los módulos quedaron sincronizados con Supabase!');
+      } else {
+        const err = getEstadoSincronizacion().ultimoError;
+        showToast(
+          `⚠️ Aún quedan módulos pendientes${err ? `: ${err}` : ''}`,
+          'error'
+        );
+      }
+    } finally {
+      setSincronizandoNube(false);
+    }
+  };
+
+  const handleExportarRespaldoJSON = async () => {
+    try {
+      const data = await exportarRespaldoCompleto();
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: 'application/json;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const hoy = new Date().toISOString().slice(0, 10);
+      link.href = url;
+      link.download = `Respaldo_Modulos_Trivia_EPAS_${hoy}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      showToast('💾 Respaldo completo descargado (.json)');
+    } catch {
+      showToast('❌ No se pudo generar el archivo de respaldo', 'error');
+    }
+  };
+
+  const handleImportarRespaldoJSON = async (e) => {
+    const archivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!archivo) return;
+    setLoading(true);
+    try {
+      const texto = await archivo.text();
+      const json = JSON.parse(texto);
+      const nuevas = await importarRespaldoCompleto(json);
+      const normalizadas = nuevas.map((p, i) => normalizarPregunta(p, i));
+      setModulos(getModulosConfigurados());
+      setPreguntas(normalizadas);
+      setModulosActivosJuego(getModulosGuardados(normalizadas));
+      const estado = getEstadoSincronizacion();
+      setSyncInfo(estado);
+      showToast(
+        `✅ Respaldo restaurado (${normalizadas.length} preguntas en total)`
+      );
+    } catch {
+      showToast('❌ Archivo de respaldo JSON inválido', 'error');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleEliminarParticipacion = async (id) => {
@@ -513,20 +613,70 @@ export default function AdminPanel({ onVolver }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportarRespaldoJSON}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={handleExportarRespaldoJSON}
+              title="Descargar copia de seguridad de los 3 módulos y todas sus preguntas (.json)"
+              className="px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black bg-white/10 hover:bg-white/20 text-white/85 border border-white/15 cursor-pointer transition-colors"
+            >
+              💾 Respaldo
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              title="Restaurar módulos y preguntas desde una copia de seguridad (.json)"
+              className="px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black bg-white/10 hover:bg-white/20 text-white/85 border border-white/15 cursor-pointer transition-colors"
+            >
+              📂 Restaurar
+            </button>
+
+            {syncInfo.conectadoNube && syncInfo.modulosPendientes.length > 0 && (
+              <button
+                type="button"
+                onClick={handleForzarSincronizacionNube}
+                disabled={sincronizandoNube}
+                title={
+                  syncInfo.ultimoError
+                    ? `Pendiente de sincronizar con Supabase: ${syncInfo.ultimoError}. Tocá para reintentar.`
+                    : 'Tocá para sincronizar los cambios pendientes con Supabase'
+                }
+                className="px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-400/40 cursor-pointer transition-colors"
+              >
+                {sincronizandoNube
+                  ? '⏳ Sincronizando...'
+                  : `🔄 Sincronizar Nube (${syncInfo.modulosPendientes.length})`}
+              </button>
+            )}
+
             <div
               title={
-                tieneConexionNube()
-                  ? 'Conectado a Supabase: los cambios se guardan en la nube para todos los dispositivos'
-                  : 'Sin .env de Supabase en este entorno: los cambios se guardan solo en el navegador local'
+                !syncInfo.conectadoNube
+                  ? 'Sin .env de Supabase en este entorno (ej. localhost): los cambios se guardan solo en este navegador. Subilos en epas-beta.vercel.app/#admin para compartirlos en todos los dispositivos.'
+                  : syncInfo.sincronizado
+                    ? 'Conectado y sincronizado con Supabase: las preguntas quedan guardadas en la nube para todos los dispositivos'
+                    : `Guardado en este dispositivo, pendiente de sincronizar en Supabase${syncInfo.ultimoError ? `: ${syncInfo.ultimoError}` : ''}`
               }
               className={`px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-black border ${
-                tieneConexionNube()
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                  : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                !syncInfo.conectadoNube
+                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  : syncInfo.sincronizado
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
               }`}
             >
-              {tieneConexionNube() ? '☁️ Nube activa' : '💻 Modo Local'}
+              {!syncInfo.conectadoNube
+                ? '💻 Modo Local'
+                : syncInfo.sincronizado
+                  ? '☁️ Nube sincronizada'
+                  : '⚠️ Pendiente nube'}
             </div>
             <div className="bg-cyan-500/10 text-cyan-300 border border-cyan-500/25 px-3 py-1 rounded-full text-[11px] sm:text-xs font-black">
               📚 {preguntas.length} total
