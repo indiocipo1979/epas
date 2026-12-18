@@ -447,9 +447,9 @@ export default function AdminPanel({ onVolver }) {
       if (res.ok) {
         showToast('☁️ ¡Todos los módulos quedaron sincronizados con Supabase!');
       } else {
-        const err = getEstadoSincronizacion().ultimoError;
+        const err = res?.error || getEstadoSincronizacion().ultimoError;
         showToast(
-          `⚠️ Aún quedan módulos pendientes${err ? `: ${err}` : ''}`,
+          `⚠️ No se pudo sincronizar${err ? `: ${err}` : ''}`,
           'error'
         );
       }
@@ -739,6 +739,31 @@ export default function AdminPanel({ onVolver }) {
           </button>
         </div>
       </div>
+
+      {/* ═══ BANNER DE DIAGNÓSTICO DE SINCRONIZACIÓN PENDIENTE ═══ */}
+      {syncInfo.conectadoNube && syncInfo.modulosPendientes.length > 0 && (
+        <div className="bg-rose-950/90 border-b border-rose-500/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0">
+            <span className="font-black text-rose-200">
+              ⚠️ Cambios pendientes de subir a Supabase (
+              {syncInfo.modulosPendientes.length}{' '}
+              {syncInfo.modulosPendientes.length === 1 ? 'módulo' : 'módulos'}):
+            </span>
+            <span className="text-rose-100/80 font-semibold break-all">
+              {syncInfo.ultimoError ||
+                'Tocá "Reintentar ahora" para ver el detalle o completar la subida.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleForzarSincronizacionNube}
+            disabled={sincronizandoNube}
+            className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-black cursor-pointer transition-colors flex-shrink-0"
+          >
+            {sincronizandoNube ? '⏳ Subiendo...' : '🔄 Reintentar ahora'}
+          </button>
+        </div>
+      )}
 
       {/* ═══ CONTENIDO PRINCIPAL ═══ */}
       <div className="flex-1 overflow-hidden flex">

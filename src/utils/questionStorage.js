@@ -137,6 +137,15 @@ function guardarModulosPendientes(mapa) {
   }
 }
 
+function registrarErrorNube(motivoError) {
+  if (!motivoError || !hasLocalStorage()) return;
+  try {
+    localStorage.setItem(LAST_SYNC_ERROR_KEY, String(motivoError));
+  } catch {
+    // ignore
+  }
+}
+
 function marcarModuloPendiente(moduloId, motivoError = null) {
   if (!moduloId) return;
   const actual = leerModulosPendientes();
@@ -145,13 +154,7 @@ function marcarModuloPendiente(moduloId, motivoError = null) {
     error: motivoError || null,
   };
   guardarModulosPendientes(actual);
-  if (motivoError && hasLocalStorage()) {
-    try {
-      localStorage.setItem(LAST_SYNC_ERROR_KEY, String(motivoError));
-    } catch {
-      // ignore
-    }
-  }
+  registrarErrorNube(motivoError);
 }
 
 function limpiarModuloPendiente(moduloId) {
@@ -891,6 +894,7 @@ export async function sincronizarModulosPendientes() {
 
     const locales = await getLocalesConRespaldoAsync();
     const sincronizados = [];
+    let ultimoErrorDetectado = null;
 
     try {
       const { data: remotasCrudas, error: errSelect } = await supabase
@@ -899,11 +903,15 @@ export async function sincronizarModulosPendientes() {
         .order('orden', { ascending: true });
 
       if (errSelect || !Array.isArray(remotasCrudas)) {
+        const msg =
+          errSelect?.message ||
+          'No se pudo leer la tabla preguntas en Supabase (verificar conexión o permisos RLS)';
+        registrarErrorNube(msg);
         return {
           ok: false,
           sincronizados: [],
           pendientes: Object.keys(leerModulosPendientes()),
-          error: errSelect?.message || 'No se pudo consultar Supabase',
+          error: msg,
         };
       }
 
@@ -934,6 +942,7 @@ export async function sincronizarModulosPendientes() {
             maxOrden + 1
           );
           if (!resIns.ok) {
+            ultimoErrorDetectado = resIns.error;
             marcarModuloPendiente(modId, resIns.error);
             continue;
           }
@@ -951,11 +960,17 @@ export async function sincronizarModulosPendientes() {
           if (okDel) {
             limpiarModuloPendiente(modId);
             sincronizados.push(modId);
+          } else {
+            ultimoErrorDetectado =
+              'Supabase rechazó el borrado de preguntas (verificar política DELETE/UPDATE en RLS)';
+            marcarModuloPendiente(modId, ultimoErrorDetectado);
           }
         }
       }
     } catch (e) {
       console.error('Error sincronizando módulos pendientes:', e);
+      ultimoErrorDetectado = e?.message || 'Error de red al conectar con Supabase';
+      registrarErrorNube(ultimoErrorDetectado);
     }
 
     const restantes = Object.keys(leerModulosPendientes());
@@ -963,6 +978,7 @@ export async function sincronizarModulosPendientes() {
       ok: restantes.length === 0,
       sincronizados,
       pendientes: restantes,
+      error: ultimoErrorDetectado,
     };
   })();
 
