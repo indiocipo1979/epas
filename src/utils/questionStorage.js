@@ -707,7 +707,8 @@ function serializarParaSupabaseExtendido(
 async function insertarLoteSupabase(
   listaNormalizada,
   ordenBase = 0,
-  metaPorModuloOverride = null
+  metaPorModuloOverride = null,
+  columnasDetectadas = null
 ) {
   if (!supabase) return { ok: false, rows: [], error: 'Sin conexión a Supabase' };
   if (listaNormalizada.length === 0) return { ok: true, rows: [], error: null };
@@ -726,26 +727,48 @@ async function insertarLoteSupabase(
     return cacheMetaModulo[modId];
   };
 
-  // Intento 1: 7 columnas originales de Supabase (`emoji, tema, pregunta, opciones, correcta, dato, orden`)
-  const payload7Cols = listaNormalizada.map((norm, idx) =>
-    serializarParaSupabase7Columnas(
-      norm,
-      ordenBase + idx,
-      resolverMeta(norm.modulo)
-    )
-  );
+  // Si conocemos las columnas reales de la tabla `preguntas` en Supabase, armamos el payload exacto
+  if (Array.isArray(columnasDetectadas) && columnasDetectadas.length > 0) {
+    const colsSet = new Set(columnasDetectadas);
+    const usarExtendido =
+      colsSet.has('modulo') && colsSet.has('datoExtra') && !colsSet.has('dato');
 
-  let { data: inserted, error } = await supabase
-    .from('preguntas')
-    .insert(payload7Cols)
-    .select();
+    const payloadExacto = listaNormalizada.map((norm, idx) => {
+      const base = usarExtendido
+        ? serializarParaSupabaseExtendido(
+            norm,
+            ordenBase + idx,
+            resolverMeta(norm.modulo)
+          )
+        : serializarParaSupabase7Columnas(
+            norm,
+            ordenBase + idx,
+            resolverMeta(norm.modulo)
+          );
+      const filtrado = {};
+      for (const [k, v] of Object.entries(base)) {
+        if (colsSet.has(k)) filtrado[k] = v;
+      }
+      return filtrado;
+    });
 
-  if (!error && Array.isArray(inserted) && inserted.length > 0) {
-    ultimaSincronizacionExitosaTs = Date.now();
-    return { ok: true, rows: inserted, error: null };
+    const resExacto = await supabase
+      .from('preguntas')
+      .insert(payloadExacto)
+      .select();
+
+    if (!resExacto.error && Array.isArray(resExacto.data) && resExacto.data.length > 0) {
+      ultimaSincronizacionExitosaTs = Date.now();
+      return { ok: true, rows: resExacto.data, error: null };
+    }
+    const errExacto =
+      resExacto.error?.message ||
+      'Supabase no devolvió filas al insertar (verificar política RLS de INSERT/SELECT en tabla preguntas)';
+    console.error('Error al insertar lote (columnas exactas):', errExacto);
+    return { ok: false, rows: [], error: errExacto };
   }
 
-  // Intento 2: 6 columnas sin `tema`
+  // Intento 1: 6 columnas base garantizadas (`emoji, pregunta, opciones, correcta, dato, orden`)
   const payload6Cols = listaNormalizada.map((norm, idx) =>
     serializarParaSupabase6Columnas(
       norm,
@@ -758,6 +781,21 @@ async function insertarLoteSupabase(
   if (!res6.error && Array.isArray(res6.data) && res6.data.length > 0) {
     ultimaSincronizacionExitosaTs = Date.now();
     return { ok: true, rows: res6.data, error: null };
+  }
+
+  // Intento 2: 7 columnas con `tema`
+  const payload7Cols = listaNormalizada.map((norm, idx) =>
+    serializarParaSupabase7Columnas(
+      norm,
+      ordenBase + idx,
+      resolverMeta(norm.modulo)
+    )
+  );
+
+  const res7 = await supabase.from('preguntas').insert(payload7Cols).select();
+  if (!res7.error && Array.isArray(res7.data) && res7.data.length > 0) {
+    ultimaSincronizacionExitosaTs = Date.now();
+    return { ok: true, rows: res7.data, error: null };
   }
 
   // Intento 3: Esquema extendido (`modulo, emoji, tema, pregunta, opciones, datoExtra, orden`)
@@ -776,8 +814,8 @@ async function insertarLoteSupabase(
   }
 
   const msgError =
-    error?.message ||
     res6.error?.message ||
+    res7.error?.message ||
     resExt.error?.message ||
     'Supabase no devolvió filas insertadas (verificar permisos RLS en tabla preguntas)';
   console.error('Error al insertar lote en Supabase:', msgError);
@@ -916,6 +954,8 @@ export async function sincronizarModulosPendientes() {
       }
 
       const remotasActivas = remotasCrudas.filter((r) => !esFilaArchivada(r));
+      const columnasDetectadas =
+        remotasCrudas.length > 0 ? Object.keys(remotasCrudas[0]) : null;
       let maxOrden = remotasCrudas.reduce(
         (max, r) => Math.max(max, typeof r.orden === 'number' ? r.orden : 0),
         -1
@@ -939,7 +979,9 @@ export async function sincronizarModulosPendientes() {
           // 1° Insertar primero las preguntas nuevas antes de borrar las anteriores
           const resIns = await insertarLoteSupabase(
             preguntasLocalesMod,
-            maxOrden + 1
+            maxOrden + 1,
+            null,
+            columnasDetectadas
           );
           if (!resIns.ok) {
             ultimoErrorDetectado = resIns.error;
@@ -1177,6 +1219,8 @@ export async function importarPreguntasEnModulo(
         return bancoLocalSeguro;
       }
 
+      const columnasDetectadas =
+        remotasCrudas.length > 0 ? Object.keys(remotasCrudas[0]) : null;
       const maxOrden = remotasCrudas.reduce(
         (max, p) => Math.max(max, typeof p.orden === 'number' ? p.orden : 0),
         -1
@@ -1200,7 +1244,8 @@ export async function importarPreguntasEnModulo(
       const resInsert = await insertarLoteSupabase(
         loteNormalizado,
         maxOrden + 1,
-        cambiosMeta ? { [moduloId]: cambiosMeta } : null
+        cambiosMeta ? { [moduloId]: cambiosMeta } : null,
+        columnasDetectadas
       );
 
       if (!resInsert.ok) {
