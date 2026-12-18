@@ -293,6 +293,20 @@ export default function GameContainer({ onAdmin }) {
   const [timestampInicio, setTimestampInicio] = useState(null);
   const [tiempoFinalPartida, setTiempoFinalPartida] = useState(0);
   const [rankingFinal, setRankingFinal] = useState([]);
+  const statsCacheRef = useRef([]);
+
+  // Precarga del ranking mientras se juega (para mostrarlo al instante al terminar)
+  useEffect(() => {
+    if (typeof pantalla === 'string' && pantalla.startsWith('juego')) {
+      getEstadisticas()
+        .then((s) => {
+          statsCacheRef.current = Array.isArray(s?.rankingCompleto)
+            ? s.rankingCompleto
+            : s?.ranking || [];
+        })
+        .catch(() => {});
+    }
+  }, [pantalla]);
   const [idParticipacionActual, setIdParticipacionActual] = useState(null);
   const [puestoActual, setPuestoActual] = useState(null);
   const preguntaStartMsRef = useRef(null);
@@ -633,43 +647,60 @@ export default function GameContainer({ onAdmin }) {
 
     setTiempoFinalPartida(segundosAcumulados);
 
-    const registroGuardado = await registrarParticipacion({
-      nombre,
-      email,
-      puntaje: correctasFinales,
-      total: totalPreguntas,
+    const armarRanking = (base, registro) => {
+      const lista = [...base];
+      if (registro && !lista.some((item) => item.id === registro.id)) {
+        lista.push(registro);
+      }
+      lista.sort(compararParaRanking);
+      const pos = registro
+        ? lista.findIndex((item) => item.id === registro.id)
+        : -1;
+      return { top: lista.slice(0, 10), puesto: pos >= 0 ? pos + 1 : null };
+    };
+
+    // 1) Mostrar el ranking AL INSTANTE con el ranking precargado + resultado propio provisional
+    const provisional = {
+      id: `provisional-${Date.now()}`,
+      nombre: (nombre || 'Anónimo').trim(),
+      email: (email || '').trim().toLowerCase(),
+      puntaje: Number(correctasFinales),
+      total: Number(totalPreguntas),
       tiempo_total: segundosAcumulados,
       modulo_jugado: etiquetaModuloRanking,
-    });
+      fecha: new Date().toISOString(),
+    };
+    const baseCache = statsCacheRef.current || [];
+    const inicial = armarRanking(baseCache, provisional);
+    setIdParticipacionActual(provisional.id);
+    setPuestoActual(inicial.puesto);
+    setRankingFinal(inicial.top);
+    setPantalla('final');
 
-    setIdParticipacionActual(registroGuardado?.id ?? null);
-
+    // 2) En segundo plano: guardar y refrescar con datos reales
     try {
+      const registroGuardado = await registrarParticipacion({
+        nombre,
+        email,
+        puntaje: correctasFinales,
+        total: totalPreguntas,
+        tiempo_total: segundosAcumulados,
+        modulo_jugado: etiquetaModuloRanking,
+      });
+      const real = registroGuardado || provisional;
+      setIdParticipacionActual(real.id ?? provisional.id);
+
       const statsData = await getEstadisticas();
       const listaCompleta = Array.isArray(statsData?.rankingCompleto)
-        ? [...statsData.rankingCompleto]
-        : [...(statsData?.ranking || [])];
-
-      if (
-        registroGuardado &&
-        !listaCompleta.some((item) => item.id === registroGuardado.id)
-      ) {
-        listaCompleta.push(registroGuardado);
-      }
-
-      listaCompleta.sort(compararParaRanking);
-      const pos = registroGuardado
-        ? listaCompleta.findIndex((item) => item.id === registroGuardado.id)
-        : -1;
-      setPuestoActual(pos >= 0 ? pos + 1 : null);
-      setRankingFinal(listaCompleta.slice(0, 10));
+        ? statsData.rankingCompleto
+        : statsData?.ranking || [];
+      statsCacheRef.current = listaCompleta;
+      const final = armarRanking(listaCompleta, real);
+      setPuestoActual(final.puesto);
+      setRankingFinal(final.top);
     } catch (e) {
       console.error('Error cargando ranking final:', e);
-      setRankingFinal(registroGuardado ? [registroGuardado] : []);
-      setPuestoActual(1);
     }
-
-    setPantalla('final');
   };
 
   // ── Avanzar a la siguiente pregunta (Solo Clásico) ──
