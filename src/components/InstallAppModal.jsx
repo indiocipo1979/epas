@@ -39,8 +39,8 @@ export default function InstallAppModal({ abierto, onCerrar }) {
               }}
             >
               <img
-                src="/pwa-192x192.png"
-                alt="Ícono Trivia EPAS"
+                src="/icon-192.png"
+                alt="Ícono Misión Gota - EPAS"
                 className="w-16 h-16 rounded-2xl shadow-lg border-2 border-white/40 flex-shrink-0"
               />
               <div className="min-w-0 flex-1">
@@ -48,10 +48,10 @@ export default function InstallAppModal({ abierto, onCerrar }) {
                   📲 App para Tablet y Celular
                 </span>
                 <h2 className="text-xl font-black leading-tight mt-1">
-                  Instalar Trivia EPAS
+                  Instalar Misión Gota
                 </h2>
                 <p className="text-xs text-white/85 font-semibold leading-snug">
-                  Creá el acceso directo con ícono propio a pantalla completa.
+                  Creá la app con ícono propio a pantalla completa.
                 </p>
               </div>
             </div>
@@ -89,9 +89,18 @@ export default function InstallAppModal({ abierto, onCerrar }) {
                       arriba a la derecha del navegador.
                     </p>
                     <p className="text-sm font-bold leading-snug">
-                      2. Seleccioná{' '}
-                      <strong>&quot;Instalar aplicación&quot;</strong> o{' '}
-                      <strong>&quot;Agregar a la pantalla principal&quot;</strong>.
+                      2. Tocá <strong>&quot;Instalar aplicación&quot;</strong>{' '}
+                      (o en <em>&quot;Agregar a pantalla principal&quot;</em>{' '}
+                      elegí <strong>&quot;Instalar&quot;</strong>,{' '}
+                      <span className="text-[#E5007D]">
+                        NO &quot;Crear acceso directo&quot;
+                      </span>
+                      ).
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-500 leading-snug">
+                      💡 Si solo aparece &quot;Crear acceso directo&quot;,
+                      recargá la página una vez (↻) antes de instalar para que
+                      se active la app completa sin el logo de Chrome.
                     </p>
                   </div>
 
