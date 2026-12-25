@@ -1,8 +1,10 @@
 // ─── ResultScreen.jsx ───
-// Pantalla final al terminar una partida:
-// Muestra inmediatamente el resumen del jugador + el RANKING TOP 10 de participantes
-// (con cantidad de preguntas correctas, tiempo y módulo jugado), opción para ver/descargar
-// el Diploma PDF y el botón prominente de "Volver al juego".
+// Pantalla final al terminar una partida dividida en 2 pasos claros:
+// - Paso 1 ('resultado'): Muestra el resultado personal del jugador (nombre destacado,
+//   puntaje obtenido, tiempo, rol asignado EPAS), botón de descarga de Diploma PDF
+//   y botón principal "Siguiente".
+// - Paso 2 ('ranking'): Muestra el RANKING TOP 10 de participantes, botón secundario
+//   "Volver al resultado" y botón principal "Volver al juego".
 
 import { useState } from 'react';
 import { motion } from 'framer-motion';
@@ -136,8 +138,8 @@ export default function ResultScreen({
   puestoActual = null,
   onReiniciar,
 }) {
-  // Por defecto al finalizar la partida se muestra el Ranking Top 10
-  const [vistaActiva, setVistaActiva] = useState('ranking'); // 'ranking' | 'diploma'
+  // Flujo de fin de partida en 2 pasos: 1) 'resultado' -> 2) 'ranking'
+  const [paso, setPaso] = useState('resultado');
   const [descargando, setDescargando] = useState(false);
 
   const porcentaje = total > 0 ? Math.round((correctas / total) * 100) : 0;
@@ -212,349 +214,356 @@ export default function ResultScreen({
       animate={{ opacity: 1 }}
     >
       <div className="w-full max-w-3xl my-auto flex flex-col items-center gap-3 py-1 flex-shrink-0">
-        {/* ── RESUMEN RÁPIDO DE LA PARTIDA TERMINADA + PESTAÑAS ── */}
-        <motion.div
-          className={`w-full rounded-2xl sm:rounded-3xl bg-gradient-to-r ${rol.grad} border-2 border-white/30 p-3.5 sm:p-4 shadow-xl flex flex-col sm:flex-row items-center justify-between gap-3`}
-          initial={{ y: -14, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-        >
-          <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto">
-            <MedalBadgeSVG tier={rol.tier} size={46} />
-            <div className="min-w-0 text-left flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#FFD700] text-[#1A3A6B]">
-                  {rol.rango}
-                </span>
-                {puestoActual && (
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/20 text-white border border-white/30">
-                    Puesto #{puestoActual}
-                  </span>
-                )}
-              </div>
-              <h2 className="text-white font-black text-base sm:text-xl truncate mt-0.5">
-                {nombre || 'Equipo Participante'}
-              </h2>
-              <div className="flex items-center gap-2 flex-wrap text-xs font-extrabold text-cyan-100 mt-0.5">
-                <span>
-                  ✅ {correctas}/{total} correctas
-                </span>
-                <span>·</span>
-                <span>⏱️ {formatearTiempo(tiempoPartida)}</span>
-                {moduloJugadoCorto && (
-                  <>
-                    <span>·</span>
-                    <span>{moduloJugadoCorto}</span>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Selector Ranking vs Vista Diploma */}
-          <div className="flex items-center bg-slate-950/35 p-1 rounded-xl border border-white/20 w-full sm:w-auto flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => setVistaActiva('ranking')}
-              className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                vistaActiva === 'ranking'
-                  ? 'bg-[#FFD700] text-[#1A3A6B] shadow'
-                  : 'text-white/80 hover:text-white'
-              }`}
-            >
-              🏆 Top 10
-            </button>
-            <button
-              type="button"
-              onClick={() => setVistaActiva('diploma')}
-              className={`flex-1 sm:flex-none px-3.5 py-2 rounded-lg text-xs font-black transition-all cursor-pointer ${
-                vistaActiva === 'diploma'
-                  ? 'bg-[#FFD700] text-[#1A3A6B] shadow'
-                  : 'text-white/80 hover:text-white'
-              }`}
-            >
-              🎓 Ver Diploma
-            </button>
-          </div>
-        </motion.div>
-
         {/* ══════════════════════════════════════════════════
-            VISTA 1 (POR DEFECTO): RANKING TOP 10 PARTICIPANTES
+            PASO 1: RESULTADO PERSONAL + DESCARGA DE DIPLOMA
         ══════════════════════════════════════════════════ */}
-        {vistaActiva === 'ranking' && (
-          <motion.div
-            className="w-full rounded-2xl sm:rounded-3xl bg-slate-900/95 border-2 border-white/20 shadow-2xl overflow-hidden flex flex-col"
-            initial={{ scale: 0.96, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-          >
-            {/* Cabecera del Ranking */}
-            <div className="px-4 py-3 sm:px-6 sm:py-3.5 bg-gradient-to-r from-[#1A3A6B] to-[#15538F] border-b border-white/15 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base sm:text-xl font-black text-white flex items-center gap-2">
-                  🏆 Ranking Top 10 · Trivia EPAS
-                </h3>
-                <p className="text-[11px] text-cyan-200/85 font-semibold">
-                  Ordenado por preguntas correctas y menor tiempo de respuesta
+        {paso === 'resultado' && (
+          <>
+            <motion.div
+              className={`
+                relative w-full flex-shrink-0 rounded-2xl sm:rounded-3xl overflow-hidden
+                bg-gradient-to-br ${rol.grad}
+                shadow-2xl border-2 sm:border-4 border-white/35 p-3.5 sm:p-5 text-center
+              `}
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+            >
+              <div className="rounded-xl sm:rounded-2xl border border-[#FFD700]/35 px-3 py-3 sm:px-6 sm:py-4 flex flex-col items-center">
+                <div className="w-full bg-white/95 rounded-xl px-3.5 py-2 sm:px-5 sm:py-2.5 flex items-center justify-between gap-2 mb-2.5 shadow-sm">
+                  <img
+                    src={logoEpas}
+                    alt="EPAS"
+                    className="h-6 sm:h-8 object-contain"
+                  />
+                  <div className="hidden sm:block text-center">
+                    <p className="text-[#1A3A6B] font-black text-[11px] tracking-wider uppercase leading-tight">
+                      Misión Gota · Trivia Educativa
+                    </p>
+                    <p className="text-[#1976B2] font-extrabold text-[9px] tracking-widest uppercase">
+                      Resultado de la Partida
+                    </p>
+                  </div>
+                  <img
+                    src={logoNeuquen}
+                    alt="Neuquén"
+                    className="h-7 sm:h-10 object-contain"
+                  />
+                </div>
+
+                <div className="bg-white/15 rounded-full px-3.5 py-1 inline-block mb-2 border border-white/35 max-w-full">
+                  <p className="text-white font-extrabold text-[9px] sm:text-[11px] tracking-wide uppercase leading-snug">
+                    {moduloTexto}
+                  </p>
+                </div>
+
+                <div className="mb-1">
+                  <MedalBadgeSVG tier={rol.tier} size={58} />
+                </div>
+
+                <p
+                  className={`font-black text-[10px] sm:text-xs tracking-wider uppercase mt-0.5 mb-1.5 drop-shadow ${rol.color}`}
+                >
+                  {rol.label}
+                </p>
+
+                <p className="text-white/80 text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.16em] italic">
+                  SE RECONOCE A:
+                </p>
+                <h2 className="text-2xl sm:text-4xl font-black text-white drop-shadow-md italic leading-tight max-w-full break-words px-4 mt-0.5">
+                  {nombre || 'Equipo Participante'}
+                </h2>
+                <div className="w-40 sm:w-56 h-[2px] bg-[#FFD700]/65 rounded-full mt-1.5 mb-3" />
+
+                <div className="w-full flex flex-col sm:flex-row items-stretch justify-center gap-2 sm:gap-3 mb-2.5">
+                  <div className="flex-1 bg-white/15 border border-white/35 rounded-2xl px-4 py-2 flex flex-col justify-center">
+                    <p className="text-[9px] text-white/80 font-extrabold uppercase tracking-widest">
+                      Rol de Equipo Obtenido
+                    </p>
+                    <h1 className="text-base sm:text-xl font-black text-[#FFD700] drop-shadow leading-tight">
+                      {rol.rango}
+                    </h1>
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:flex items-stretch gap-2">
+                    <div className="bg-slate-950/25 rounded-2xl px-3 py-2 border border-white/25 min-w-[74px] flex flex-col justify-center">
+                      <p className="text-white/75 text-[9px] font-bold uppercase">
+                        Puntaje
+                      </p>
+                      <p className="text-white text-base sm:text-xl font-black leading-none">
+                        {correctas}/{total}
+                      </p>
+                    </div>
+                    <div className="bg-slate-950/25 rounded-2xl px-3 py-2 border border-white/25 min-w-[74px] flex flex-col justify-center">
+                      <p className="text-white/75 text-[9px] font-bold uppercase">
+                        Efectividad
+                      </p>
+                      <p className="text-white text-base sm:text-xl font-black leading-none">
+                        {porcentaje}%
+                      </p>
+                    </div>
+                    <div className="bg-slate-950/25 rounded-2xl px-3 py-2 border border-white/25 min-w-[74px] flex flex-col justify-center">
+                      <p className="text-white/75 text-[9px] font-bold uppercase">
+                        Tiempo
+                      </p>
+                      <p className="text-white text-base sm:text-xl font-black leading-none">
+                        {formatearTiempo(tiempoPartida)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-white/90 text-[11px] sm:text-xs font-bold max-w-lg leading-snug">
+                  {rol.mensaje}
                 </p>
               </div>
-            </div>
+            </motion.div>
 
-            {/* Tabla / Lista compacta del Top 10 (adaptada a celular y tablet) */}
-            <div className="max-h-[48dvh] sm:max-h-[50dvh] overflow-y-auto divide-y divide-white/10">
-              {/* Encabezado de columnas (sm+) */}
-              <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-5 py-2 bg-white/5 text-[10px] font-black uppercase tracking-wider text-white/55">
-                <div className="col-span-1">Puesto</div>
-                <div className="col-span-4">Participante</div>
-                <div className="col-span-3">Módulo Jugado</div>
-                <div className="col-span-2 text-center">Correctas</div>
-                <div className="col-span-2 text-right">Tiempo</div>
+            {/* Botones Paso 1: Descargar Diploma PDF y Siguiente (al Ranking) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5 w-full max-w-lg flex-shrink-0">
+              <motion.button
+                type="button"
+                disabled={descargando}
+                onClick={handleDownloadPDF}
+                className="min-h-[48px] sm:min-h-[54px] bg-emerald-500 active:bg-emerald-600 hover:bg-emerald-600 disabled:opacity-70 text-white font-black py-2.5 px-4 sm:px-5 rounded-2xl shadow-xl flex items-center justify-center gap-2 text-sm sm:text-base border-b-4 border-emerald-700 cursor-pointer"
+                whileTap={{ scale: 0.96 }}
+              >
+                <span>{descargando ? '⏳' : '📥'}</span>
+                <span>
+                  {descargando ? 'Generando...' : 'Descargar Diploma PDF'}
+                </span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                onClick={() => setPaso('ranking')}
+                className="min-h-[48px] sm:min-h-[54px] bg-[#FFD700] active:bg-amber-400 hover:bg-amber-300 text-[#1A3A6B] font-black py-2.5 px-4 sm:px-5 rounded-2xl shadow-xl flex items-center justify-center gap-2 text-sm sm:text-base border-b-4 border-amber-600 cursor-pointer"
+                whileTap={{ scale: 0.96 }}
+              >
+                <span>Siguiente</span>
+                <span>➡️</span>
+              </motion.button>
+            </div>
+          </>
+        )}
+
+        {/* ══════════════════════════════════════════════════
+            PASO 2: RANKING TOP 10 PARTICIPANTES
+        ══════════════════════════════════════════════════ */}
+        {paso === 'ranking' && (
+          <>
+            {/* Resumen compacto del participante arriba del Ranking */}
+            <motion.div
+              className={`w-full rounded-2xl sm:rounded-3xl bg-gradient-to-r ${rol.grad} border-2 border-white/30 p-3.5 sm:p-4 shadow-xl flex items-center justify-between gap-3`}
+              initial={{ y: -12, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+            >
+              <div className="flex items-center gap-3 min-w-0 w-full">
+                <MedalBadgeSVG tier={rol.tier} size={44} />
+                <div className="min-w-0 text-left flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#FFD700] text-[#1A3A6B]">
+                      {rol.rango}
+                    </span>
+                    {puestoActual && (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-white/20 text-white border border-white/30">
+                        Puesto #{puestoActual}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="text-white font-black text-base sm:text-xl truncate mt-0.5">
+                    {nombre || 'Equipo Participante'}
+                  </h2>
+                  <div className="flex items-center gap-2 flex-wrap text-xs font-extrabold text-cyan-100 mt-0.5">
+                    <span>
+                      ✅ {correctas}/{total} correctas
+                    </span>
+                    <span>·</span>
+                    <span>⏱️ {formatearTiempo(tiempoPartida)}</span>
+                    {moduloJugadoCorto && (
+                      <>
+                        <span>·</span>
+                        <span>{moduloJugadoCorto}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+
+            {/* Tabla Ranking Top 10 */}
+            <motion.div
+              className="w-full rounded-2xl sm:rounded-3xl bg-slate-900/95 border-2 border-white/20 shadow-2xl overflow-hidden flex flex-col"
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+            >
+              <div className="px-4 py-3 sm:px-6 sm:py-3.5 bg-gradient-to-r from-[#1A3A6B] to-[#15538F] border-b border-white/15 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base sm:text-xl font-black text-white flex items-center gap-2">
+                    🏆 Ranking Top 10 · Trivia EPAS
+                  </h3>
+                  <p className="text-[11px] text-cyan-200/85 font-semibold">
+                    Ordenado por preguntas correctas y menor tiempo de respuesta
+                  </p>
+                </div>
               </div>
 
-              {rankingTop10.length === 0 ? (
-                <div className="p-8 text-center text-white/50 text-sm font-bold">
-                  Cargando posiciones del ranking...
+              <div className="max-h-[46dvh] sm:max-h-[48dvh] overflow-y-auto divide-y divide-white/10">
+                <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-5 py-2 bg-white/5 text-[10px] font-black uppercase tracking-wider text-white/55">
+                  <div className="col-span-1">Puesto</div>
+                  <div className="col-span-4">Participante</div>
+                  <div className="col-span-3">Módulo Jugado</div>
+                  <div className="col-span-2 text-center">Correctas</div>
+                  <div className="col-span-2 text-right">Tiempo</div>
                 </div>
-              ) : (
-                rankingTop10.map((r, idx) => {
-                  const esJugadorActual =
-                    idParticipacionActual !== null &&
-                    r.id === idParticipacionActual;
-                  const medallaPuesto =
-                    idx === 0
-                      ? '🥇'
-                      : idx === 1
-                        ? '🥈'
-                        : idx === 2
-                          ? '🥉'
-                          : `#${idx + 1}`;
 
-                  return (
-                    <div
-                      key={r.id ?? idx}
-                      className={`px-3.5 py-2.5 sm:px-5 sm:py-3 transition-colors ${
-                        esJugadorActual
-                          ? 'bg-cyan-500/20 ring-1 ring-inset ring-[#FFD700]/70'
-                          : idx < 3
-                            ? 'bg-white/[0.04]'
-                            : 'bg-transparent'
-                      }`}
-                    >
-                      {/* Diseño Desktop / Tablet (sm+) */}
-                      <div className="hidden sm:grid sm:grid-cols-12 gap-2 items-center">
-                        <div className="col-span-1">
-                          <span
-                            className={`inline-flex w-8 h-8 rounded-xl items-center justify-center font-black text-xs ${
-                              idx === 0
-                                ? 'bg-yellow-400 text-slate-950'
-                                : idx === 1
-                                  ? 'bg-slate-200 text-slate-900'
-                                  : idx === 2
-                                    ? 'bg-amber-600 text-white'
-                                    : 'bg-white/10 text-white'
-                            }`}
-                          >
-                            {medallaPuesto}
-                          </span>
-                        </div>
+                {rankingTop10.length === 0 ? (
+                  <div className="p-8 text-center text-white/50 text-sm font-bold">
+                    Cargando posiciones del ranking...
+                  </div>
+                ) : (
+                  rankingTop10.map((r, idx) => {
+                    const esJugadorActual =
+                      idParticipacionActual !== null &&
+                      r.id === idParticipacionActual;
+                    const medallaPuesto =
+                      idx === 0
+                        ? '🥇'
+                        : idx === 1
+                          ? '🥈'
+                          : idx === 2
+                            ? '🥉'
+                            : `#${idx + 1}`;
 
-                        <div className="col-span-4 min-w-0 flex items-center gap-2">
-                          <span className="font-black text-sm text-white truncate">
-                            {r.nombre}
-                          </span>
-                          {esJugadorActual && (
-                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-[#FFD700] text-[#1A3A6B] flex-shrink-0">
-                              ¡Vos!
+                    return (
+                      <div
+                        key={r.id ?? idx}
+                        className={`px-3.5 py-2.5 sm:px-5 sm:py-3 transition-colors ${
+                          esJugadorActual
+                            ? 'bg-cyan-500/20 ring-1 ring-inset ring-[#FFD700]/70'
+                            : idx < 3
+                              ? 'bg-white/[0.04]'
+                              : 'bg-transparent'
+                        }`}
+                      >
+                        <div className="hidden sm:grid sm:grid-cols-12 gap-2 items-center">
+                          <div className="col-span-1">
+                            <span
+                              className={`inline-flex w-8 h-8 rounded-xl items-center justify-center font-black text-xs ${
+                                idx === 0
+                                  ? 'bg-yellow-400 text-slate-950'
+                                  : idx === 1
+                                    ? 'bg-slate-200 text-slate-900'
+                                    : idx === 2
+                                      ? 'bg-amber-600 text-white'
+                                      : 'bg-white/10 text-white'
+                              }`}
+                            >
+                              {medallaPuesto}
                             </span>
-                          )}
-                        </div>
+                          </div>
 
-                        <div className="col-span-3 min-w-0">
-                          <span className="inline-block max-w-full truncate text-xs font-extrabold text-cyan-200 bg-white/10 border border-white/15 px-2.5 py-0.5 rounded-full">
-                            {r.modulo_jugado || 'General'}
-                          </span>
-                        </div>
+                          <div className="col-span-4 min-w-0 flex items-center gap-2">
+                            <span className="font-black text-sm text-white truncate">
+                              {r.nombre}
+                            </span>
+                            {esJugadorActual && (
+                              <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-[#FFD700] text-[#1A3A6B] flex-shrink-0">
+                                ¡Vos!
+                              </span>
+                            )}
+                          </div>
 
-                        <div className="col-span-2 text-center">
-                          <span className="inline-block bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2.5 py-0.5 rounded-lg font-black text-xs">
-                            ✅ {r.puntaje}/{r.total || 10}
-                          </span>
-                        </div>
-
-                        <div className="col-span-2 text-right">
-                          <span className="inline-block bg-amber-500/15 text-amber-300 border border-amber-500/25 px-2.5 py-0.5 rounded-lg font-black text-xs">
-                            ⏱️ {formatearTiempo(r.tiempo_total)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Diseño Celular (< sm): todo visible y ordenado en 1 tarjeta compacta */}
-                      <div className="flex sm:hidden items-center justify-between gap-2.5">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <span
-                            className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs flex-shrink-0 ${
-                              idx === 0
-                                ? 'bg-yellow-400 text-slate-950'
-                                : idx === 1
-                                  ? 'bg-slate-200 text-slate-900'
-                                  : idx === 2
-                                    ? 'bg-amber-600 text-white'
-                                    : 'bg-white/10 text-white'
-                            }`}
-                          >
-                            {medallaPuesto}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <p className="font-black text-sm text-white truncate">
-                                {r.nombre}
-                              </p>
-                              {esJugadorActual && (
-                                <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-[#FFD700] text-[#1A3A6B] flex-shrink-0">
-                                  ¡Vos!
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] font-bold text-cyan-200/90 truncate">
+                          <div className="col-span-3 min-w-0">
+                            <span className="inline-block max-w-full truncate text-xs font-extrabold text-cyan-200 bg-white/10 border border-white/15 px-2.5 py-0.5 rounded-full">
                               {r.modulo_jugado || 'General'}
-                            </p>
+                            </span>
+                          </div>
+
+                          <div className="col-span-2 text-center">
+                            <span className="inline-block bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2.5 py-0.5 rounded-lg font-black text-xs">
+                              ✅ {r.puntaje}/{r.total || 10}
+                            </span>
+                          </div>
+
+                          <div className="col-span-2 text-right">
+                            <span className="inline-block bg-amber-500/15 text-amber-300 border border-amber-500/25 px-2.5 py-0.5 rounded-lg font-black text-xs">
+                              ⏱️ {formatearTiempo(r.tiempo_total)}
+                            </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5 flex-shrink-0">
-                          <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-lg font-black text-xs">
-                            {r.puntaje}/{r.total || 10}
-                          </span>
-                          <span className="bg-amber-500/15 text-amber-300 border border-amber-500/25 px-2 py-0.5 rounded-lg font-black text-xs">
-                            ⏱️ {formatearTiempo(r.tiempo_total)}
-                          </span>
+                        <div className="flex sm:hidden items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs flex-shrink-0 ${
+                                idx === 0
+                                  ? 'bg-yellow-400 text-slate-950'
+                                  : idx === 1
+                                    ? 'bg-slate-200 text-slate-900'
+                                    : idx === 2
+                                      ? 'bg-amber-600 text-white'
+                                      : 'bg-white/10 text-white'
+                              }`}
+                            >
+                              {medallaPuesto}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="font-black text-sm text-white truncate">
+                                  {r.nombre}
+                                </p>
+                                {esJugadorActual && (
+                                  <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full bg-[#FFD700] text-[#1A3A6B] flex-shrink-0">
+                                    ¡Vos!
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] font-bold text-cyan-200/90 truncate">
+                                {r.modulo_jugado || 'General'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-lg font-black text-xs">
+                              {r.puntaje}/{r.total || 10}
+                            </span>
+                            <span className="bg-amber-500/15 text-amber-300 border border-amber-500/25 px-2 py-0.5 rounded-lg font-black text-xs">
+                              ⏱️ {formatearTiempo(r.tiempo_total)}
+                            </span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </motion.div>
-        )}
-
-        {/* ══════════════════════════════════════════════════
-            VISTA 2: VISTA PREVIA DEL DIPLOMA
-        ══════════════════════════════════════════════════ */}
-        {vistaActiva === 'diploma' && (
-          <motion.div
-            className={`
-              relative w-full flex-shrink-0 rounded-2xl sm:rounded-3xl overflow-hidden
-              bg-gradient-to-br ${rol.grad}
-              shadow-2xl border-2 sm:border-4 border-white/35 p-3.5 sm:p-5 text-center
-            `}
-            initial={{ scale: 0.95, opacity: 0 }}
-            animate={{ scale: 1, opacity: 1 }}
-          >
-            <div className="rounded-xl sm:rounded-2xl border border-[#FFD700]/35 px-3 py-3 sm:px-6 sm:py-4 flex flex-col items-center">
-              <div className="w-full bg-white/95 rounded-xl px-3.5 py-2 sm:px-5 sm:py-2.5 flex items-center justify-between gap-2 mb-2.5 shadow-sm">
-                <img
-                  src={logoEpas}
-                  alt="EPAS"
-                  className="h-6 sm:h-8 object-contain"
-                />
-                <div className="hidden sm:block text-center">
-                  <p className="text-[#1A3A6B] font-black text-[11px] tracking-wider uppercase leading-tight">
-                    Misión Gota · Trivia Educativa
-                  </p>
-                  <p className="text-[#1976B2] font-extrabold text-[9px] tracking-widest uppercase">
-                    Diploma de Reconocimiento
-                  </p>
-                </div>
-                <img
-                  src={logoNeuquen}
-                  alt="Neuquén"
-                  className="h-7 sm:h-10 object-contain"
-                />
+                    );
+                  })
+                )}
               </div>
+            </motion.div>
 
-              <div className="bg-white/15 rounded-full px-3.5 py-1 inline-block mb-2 border border-white/35 max-w-full">
-                <p className="text-white font-extrabold text-[9px] sm:text-[11px] tracking-wide uppercase leading-snug">
-                  {moduloTexto}
-                </p>
-              </div>
-
-              <div className="mb-1">
-                <MedalBadgeSVG tier={rol.tier} size={58} />
-              </div>
-
-              <p
-                className={`font-black text-[10px] sm:text-xs tracking-wider uppercase mt-0.5 mb-1.5 drop-shadow ${rol.color}`}
+            {/* Botones Paso 2: Volver al resultado (opcional) y Volver al juego */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5 w-full max-w-lg flex-shrink-0">
+              <motion.button
+                type="button"
+                onClick={() => setPaso('resultado')}
+                className="min-h-[48px] sm:min-h-[52px] bg-white/15 active:bg-white/25 hover:bg-white/20 text-white font-black py-2.5 px-4 sm:px-5 rounded-2xl shadow-lg flex items-center justify-center gap-2 text-xs sm:text-sm border border-white/25 cursor-pointer"
+                whileTap={{ scale: 0.96 }}
               >
-                {rol.label}
-              </p>
+                <span>⬅️</span>
+                <span>Volver al resultado</span>
+              </motion.button>
 
-              <p className="text-white/80 text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.16em] italic">
-                SE OTORGA EL PRESENTE DIPLOMA A:
-              </p>
-              <h2 className="text-xl sm:text-3xl font-black text-white drop-shadow-md italic leading-tight max-w-full break-words px-4">
-                {nombre || 'Equipo Participante'}
-              </h2>
-              <div className="w-40 sm:w-56 h-[2px] bg-[#FFD700]/65 rounded-full mt-1 mb-2.5" />
-
-              <div className="w-full flex flex-col sm:flex-row items-stretch justify-center gap-2 sm:gap-3 mb-2">
-                <div className="flex-1 bg-white/15 border border-white/35 rounded-2xl px-4 py-1.5 flex flex-col justify-center">
-                  <p className="text-[9px] text-white/80 font-extrabold uppercase tracking-widest">
-                    Rol de Equipo Obtenido
-                  </p>
-                  <h1 className="text-base sm:text-xl font-black text-[#FFD700] drop-shadow leading-tight">
-                    {rol.rango}
-                  </h1>
-                </div>
-
-                <div className="grid grid-cols-2 sm:flex items-stretch gap-2">
-                  <div className="bg-slate-950/25 rounded-2xl px-3.5 py-1.5 border border-white/25 min-w-[78px] flex flex-col justify-center">
-                    <p className="text-white/75 text-[9px] font-bold uppercase">
-                      Puntaje
-                    </p>
-                    <p className="text-white text-base sm:text-xl font-black leading-none">
-                      {correctas}/{total}
-                    </p>
-                  </div>
-                  <div className="bg-slate-950/25 rounded-2xl px-3.5 py-1.5 border border-white/25 min-w-[78px] flex flex-col justify-center">
-                    <p className="text-white/75 text-[9px] font-bold uppercase">
-                      Efectividad
-                    </p>
-                    <p className="text-white text-base sm:text-xl font-black leading-none">
-                      {porcentaje}%
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-white/90 text-[11px] sm:text-xs font-bold max-w-lg leading-snug">
-                {rol.mensaje}
-              </p>
+              <motion.button
+                type="button"
+                onClick={onReiniciar}
+                className="min-h-[48px] sm:min-h-[52px] bg-[#FFD700] active:bg-amber-400 hover:bg-amber-300 text-[#1A3A6B] font-black py-2.5 px-4 sm:px-5 rounded-2xl shadow-xl flex items-center justify-center gap-2 text-sm sm:text-base border-b-4 border-amber-600 cursor-pointer"
+                whileTap={{ scale: 0.96 }}
+              >
+                <span>🏠</span>
+                <span>Volver al juego</span>
+              </motion.button>
             </div>
-          </motion.div>
+          </>
         )}
-
-        {/* ── BOTONES PRINCIPALES: DESCARGAR DIPLOMA PDF Y VOLVER AL JUEGO ── */}
-        <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 w-full max-w-lg flex-shrink-0">
-          <motion.button
-            type="button"
-            disabled={descargando}
-            onClick={handleDownloadPDF}
-            className="min-h-[48px] sm:min-h-[52px] bg-emerald-500 active:bg-emerald-600 hover:bg-emerald-600 disabled:opacity-70 text-white font-black py-2.5 px-3 sm:px-5 rounded-2xl shadow-xl flex items-center justify-center gap-1.5 text-xs sm:text-base border-b-4 border-emerald-700 cursor-pointer"
-            whileTap={{ scale: 0.96 }}
-          >
-            <span>{descargando ? '⏳' : '📥'}</span>
-            <span>{descargando ? 'Generando...' : 'Diploma PDF'}</span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            onClick={onReiniciar}
-            className="min-h-[48px] sm:min-h-[52px] bg-[#FFD700] active:bg-amber-400 hover:bg-amber-300 text-[#1A3A6B] font-black py-2.5 px-3 sm:px-5 rounded-2xl shadow-xl flex items-center justify-center gap-1.5 text-xs sm:text-base border-b-4 border-amber-600 cursor-pointer"
-            whileTap={{ scale: 0.96 }}
-          >
-            <span>🏠</span>
-            <span>Volver al juego</span>
-          </motion.button>
-        </div>
       </div>
     </motion.div>
   );
