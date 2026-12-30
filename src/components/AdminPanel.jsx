@@ -5,6 +5,7 @@
 
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import * as XLSX from 'xlsx';
 import {
   getPreguntas,
   addPregunta,
@@ -96,6 +97,8 @@ export default function AdminPanel({ onVolver }) {
   const [toast, setToast] = useState(null);
   const [syncInfo, setSyncInfo] = useState(() => getEstadoSincronizacion());
   const [sincronizandoNube, setSincronizandoNube] = useState(false);
+  const [busquedaStats, setBusquedaStats] = useState('');
+  const [filtroModuloStats, setFiltroModuloStats] = useState('todos');
   const backupInputRef = useRef(null);
 
   const refrescarEstadoSync = useCallback(() => {
@@ -528,7 +531,148 @@ export default function AdminPanel({ onVolver }) {
     return Number.isInteger(num) ? `${num}s` : `${num.toFixed(1)}s`;
   };
 
-  const exportarEstadisticasCSV = () => {
+  const getRolPorPuntaje = useCallback((puntaje, total = 10) => {
+    const p = Number(puntaje ?? 0);
+    const t = Number(total || 10);
+    const eq10 = t === 10 ? p : (p / t) * 10;
+    if (eq10 >= 9) {
+      return {
+        nombre: 'Especialistas en Acción',
+        badge: 'bg-amber-400/20 text-amber-300 border-amber-400/40',
+      };
+    }
+    if (eq10 >= 5) {
+      return {
+        nombre: 'Referentes del Ambiente',
+        badge: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40',
+      };
+    }
+    return {
+      nombre: 'Equipo en Entrenamiento',
+      badge: 'bg-slate-500/25 text-slate-200 border-white/20',
+    };
+  }, []);
+
+  const clasificarModuloParticipacion = useCallback((moduloStr) => {
+    const txt = String(moduloStr || '').toLowerCase();
+    const esM1 = txt.includes('m1') || txt.includes('módulo 1') || txt.includes('consumo');
+    const esM2 = txt.includes('m2') || txt.includes('módulo 2') || txt.includes('institucional');
+    const esM3 = txt.includes('m3') || txt.includes('módulo 3');
+    if (esM1 && !esM2 && !esM3) return 'consumo_conciencia';
+    if (esM2 && !esM1 && !esM3) return 'institucional_epas';
+    if (esM3 && !esM1 && !esM2) return 'modulo_3';
+    if (esM1 || esM2 || esM3) return 'combinado';
+    return 'otro';
+  }, []);
+
+  const kpisStats = useMemo(() => {
+    const lista =
+      stats.todas?.length > 0
+        ? stats.todas
+        : stats.recientes || [];
+    const totalPartidas = lista.length;
+    let aciertosTotales = 0;
+    let preguntasRespondidas = 0;
+    let cantM1 = 0;
+    let cantM2 = 0;
+    let cantM3 = 0;
+    let cantCombinados = 0;
+    let cantEspecialistas = 0;
+    let cantReferentes = 0;
+    let cantEntrenamiento = 0;
+    let correosUnicosSet = new Set();
+    let totalConCorreo = 0;
+
+    for (const r of lista) {
+      const puntaje = Number(r.puntaje ?? 0);
+      const tot = Number(r.total || 10);
+      aciertosTotales += puntaje;
+      preguntasRespondidas += tot;
+
+      const rolNombre = getRolPorPuntaje(puntaje, tot).nombre;
+      if (rolNombre === 'Especialistas en Acción') cantEspecialistas += 1;
+      else if (rolNombre === 'Referentes del Ambiente') cantReferentes += 1;
+      else cantEntrenamiento += 1;
+
+      const catMod = clasificarModuloParticipacion(r.modulo_jugado);
+      if (catMod === 'consumo_conciencia') cantM1 += 1;
+      else if (catMod === 'institucional_epas') cantM2 += 1;
+      else if (catMod === 'modulo_3') cantM3 += 1;
+      else if (catMod === 'combinado') cantCombinados += 1;
+
+      const mail = String(r.email || '').trim().toLowerCase();
+      if (mail) {
+        totalConCorreo += 1;
+        correosUnicosSet.add(mail);
+      }
+    }
+
+    const efectividadPct =
+      preguntasRespondidas > 0
+        ? Math.round((aciertosTotales / preguntasRespondidas) * 1000) / 10
+        : 0;
+    const promedioSobre10 =
+      preguntasRespondidas > 0
+        ? Math.round((aciertosTotales / preguntasRespondidas) * 100) / 10
+        : 0;
+    const tasaEspecialistasPct =
+      totalPartidas > 0
+        ? Math.round((cantEspecialistas / totalPartidas) * 100)
+        : 0;
+
+    let rolPredominante = 'Sin datos';
+    if (totalPartidas > 0) {
+      const pares = [
+        { nombre: 'Especialistas en Acción', cant: cantEspecialistas },
+        { nombre: 'Referentes del Ambiente', cant: cantReferentes },
+        { nombre: 'Equipo en Entrenamiento', cant: cantEntrenamiento },
+      ].sort((a, b) => b.cant - a.cant);
+      rolPredominante = pares[0].nombre;
+    }
+
+    return {
+      totalPartidas,
+      aciertosTotales,
+      preguntasRespondidas,
+      efectividadPct,
+      promedioSobre10,
+      cantM1,
+      cantM2,
+      cantM3,
+      cantCombinados,
+      cantEspecialistas,
+      cantReferentes,
+      cantEntrenamiento,
+      tasaEspecialistasPct,
+      rolPredominante,
+      totalConCorreo,
+      correosUnicos: correosUnicosSet.size,
+    };
+  }, [stats, getRolPorPuntaje, clasificarModuloParticipacion]);
+
+  const participacionesFiltradas = useMemo(() => {
+    const base =
+      stats.todas?.length > 0
+        ? stats.todas
+        : stats.recientes || [];
+    const q = busquedaStats.trim().toLowerCase();
+
+    return base.filter((r) => {
+      if (filtroModuloStats !== 'todos') {
+        const cat = clasificarModuloParticipacion(r.modulo_jugado);
+        if (cat !== filtroModuloStats) return false;
+      }
+      if (!q) return true;
+      const nombreStr = String(r.nombre || '').toLowerCase();
+      const emailStr = String(r.email || '').toLowerCase();
+      const modStr = String(r.modulo_jugado || '').toLowerCase();
+      return (
+        nombreStr.includes(q) || emailStr.includes(q) || modStr.includes(q)
+      );
+    });
+  }, [stats, busquedaStats, filtroModuloStats, clasificarModuloParticipacion]);
+
+  const exportarEstadisticasExcel = () => {
     const filas = stats.rankingCompleto?.length
       ? stats.rankingCompleto
       : stats.todas?.length
@@ -538,54 +682,91 @@ export default function AdminPanel({ onVolver }) {
       return showToast('No hay participaciones para exportar aún', 'error');
     }
 
-    const escapar = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
-    const encabezado = [
-      'Puesto Ranking',
-      'Nombre',
-      'Correo Electronico',
-      'Modulo Jugado',
-      'Preguntas Correctas',
-      'Total Preguntas',
-      'Tiempo (seg)',
-      'Efectividad (%)',
-      'Fecha',
-    ].join(';');
+    const ahoraStr = new Date().toLocaleString('es-AR');
 
-    const lineas = filas.map((r, idx) => {
-      const pct = r.total ? Math.round((r.puntaje / r.total) * 100) : 0;
+    // Hoja 1: Resumen con los 3 Indicadores de Gestión (KPIs)
+    const resumenRows = [
+      {
+        Indicador: 'Fecha de exportación',
+        Valor: ahoraStr,
+        Detalle: 'Trivia Educativa Misión Gota - EPAS Neuquén',
+      },
+      {
+        Indicador: '1. Total de participantes / partidas jugadas',
+        Valor: kpisStats.totalPartidas,
+        Detalle: `Consumo y Conciencia: ${kpisStats.cantM1} | Institucional EPAS: ${kpisStats.cantM2} | Módulo 3: ${kpisStats.cantM3} | Combinados: ${kpisStats.cantCombinados}`,
+      },
+      {
+        Indicador: '2. Porcentaje de respuestas correctas (Efectividad)',
+        Valor: `${kpisStats.efectividadPct}%`,
+        Detalle: `${kpisStats.aciertosTotales} aciertos sobre ${kpisStats.preguntasRespondidas} preguntas respondidas (Promedio: ${kpisStats.promedioSobre10} / 10)`,
+      },
+      {
+        Indicador: '3. Tasa de "Especialistas en Acción" (9-10 aciertos)',
+        Valor: `${kpisStats.tasaEspecialistasPct}% (${kpisStats.cantEspecialistas} de ${kpisStats.totalPartidas})`,
+        Detalle: `Rol predominante: ${kpisStats.rolPredominante} | Referentes del Ambiente: ${kpisStats.cantReferentes} | Equipo en Entrenamiento: ${kpisStats.cantEntrenamiento}`,
+      },
+      {
+        Indicador: 'Correos electrónicos recopilados',
+        Valor: kpisStats.totalConCorreo,
+        Detalle: `${kpisStats.correosUnicos} direcciones únicas registradas`,
+      },
+    ];
+
+    // Hoja 2: Participantes y Correos
+    const participantesRows = filas.map((r, idx) => {
+      const puntaje = Number(r.puntaje ?? 0);
+      const tot = Number(r.total || 10);
+      const pct = tot > 0 ? Math.round((puntaje / tot) * 100) : 0;
+      const rol = getRolPorPuntaje(puntaje, tot).nombre;
       const fechaStr = r.fecha
         ? new Date(r.fecha).toLocaleString('es-AR')
-        : '';
+        : 'Sin fecha';
       const tVal =
         Number.isFinite(Number(r.tiempo_total)) && Number(r.tiempo_total) > 0
-          ? String(r.tiempo_total).replace('.', ',')
+          ? Number(r.tiempo_total)
           : '';
-      return [
-        idx + 1,
-        escapar(r.nombre),
-        escapar(r.email || ''),
-        escapar(r.modulo_jugado || 'General'),
-        r.puntaje ?? 0,
-        r.total ?? 10,
-        tVal,
-        pct,
-        escapar(fechaStr),
-      ].join(';');
+      return {
+        'Puesto Ranking': idx + 1,
+        Nombre: r.nombre || 'Anónimo',
+        Correo: r.email ? r.email : 'Sin correo',
+        Módulo: r.modulo_jugado || 'General',
+        Puntaje: `${puntaje} / ${tot}`,
+        'Porcentaje (%)': `${pct}%`,
+        Rol: rol,
+        'Tiempo (seg)': tVal,
+        Fecha: fechaStr,
+      };
     });
 
-    // BOM UTF-8 para que Microsoft Excel abra tildes y columnas automáticamente
-    const contenido = `\uFEFF${[encabezado, ...lineas].join('\r\n')}`;
-    const blob = new Blob([contenido], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
+    const wb = XLSX.utils.book_new();
+    const wsResumen = XLSX.utils.json_to_sheet(resumenRows);
+    wsResumen['!cols'] = [{ wch: 46 }, { wch: 24 }, { wch: 70 }];
+    XLSX.utils.book_append_sheet(wb, wsResumen, 'Resumen');
+
+    const wsParticipantes = XLSX.utils.json_to_sheet(participantesRows);
+    wsParticipantes['!cols'] = [
+      { wch: 15 },
+      { wch: 26 },
+      { wch: 30 },
+      { wch: 28 },
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 26 },
+      { wch: 14 },
+      { wch: 22 },
+    ];
+    XLSX.utils.book_append_sheet(
+      wb,
+      wsParticipantes,
+      'Participantes y Correos'
+    );
+
     const hoy = new Date().toISOString().slice(0, 10);
-    link.download = `Estadisticas_Trivia_EPAS_${hoy}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast(`📥 Exportadas ${filas.length} participaciones a CSV/Excel`);
+    XLSX.writeFile(wb, `Estadisticas_Mision_Gota_EPAS_${hoy}.xlsx`);
+    showToast(
+      `📥 Excel (.xlsx) descargado con ${filas.length} participaciones`
+    );
   };
 
   const LETTERS = ['A', 'B', 'C', 'D', 'E'];
@@ -1200,48 +1381,106 @@ export default function AdminPanel({ onVolver }) {
         )}
 
         {/* ══════════════════════════════════════════════
-            VISTA ESTADÍSTICAS
+            VISTA ESTADÍSTICAS (3 KPIs + LISTADO + EXCEL .XLSX)
         ══════════════════════════════════════════════ */}
         {activeTab === 'stats' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 mb-8">
-              <div className="bg-gradient-to-br from-cyan-600 to-blue-700 p-6 sm:p-7 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-xs sm:text-sm mb-1">
-                  Participantes Totales
-                </p>
-                <h3 className="text-5xl sm:text-6xl font-black">{stats.total}</h3>
-                <p className="text-white/80 text-xs font-bold mt-2">
-                  Partidas registradas 💧
-                </p>
-              </div>
-              <div className="bg-gradient-to-br from-emerald-600 to-teal-700 p-6 sm:p-7 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-xs sm:text-sm mb-1">
-                  Correos Registrados
-                </p>
-                <h3 className="text-5xl sm:text-6xl font-black">
-                  {stats.conEmail ?? 0}
-                </h3>
-                <p className="text-white/80 text-xs font-bold mt-2">
-                  Contactos para estadísticas 📧
+            {/* Cabecera de acción rápida */}
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+              <div>
+                <h2 className="text-lg sm:text-2xl font-black text-white flex items-center gap-2">
+                  📊 Indicadores de Gestión y Participantes
+                </h2>
+                <p className="text-xs text-white/60 font-semibold">
+                  Resumen de partidas, efectividad, correos recopilados (
+                  <strong className="text-cyan-300">
+                    {kpisStats.totalConCorreo}
+                  </strong>
+                  ) y exportación oficial a Excel.
                 </p>
               </div>
-              <div className="bg-gradient-to-br from-amber-500 to-orange-600 p-6 sm:p-7 rounded-3xl shadow-xl">
-                <p className="text-white/60 font-black uppercase tracking-tighter text-xs sm:text-sm mb-1">
-                  Efectividad General
+              <button
+                type="button"
+                disabled={kpisStats.totalPartidas === 0}
+                onClick={exportarEstadisticasExcel}
+                title={
+                  kpisStats.totalPartidas === 0
+                    ? 'Todavía no hay participaciones registradas para exportar'
+                    : 'Descargar planilla Excel (.xlsx) con Resumen y Participantes'
+                }
+                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:bg-slate-700 disabled:text-white/40 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-black shadow-lg flex items-center gap-2 transition-all cursor-pointer border-b-2 border-emerald-700 disabled:border-slate-800"
+              >
+                <span>📥</span>
+                <span>Exportar a Excel</span>
+              </button>
+            </div>
+
+            {/* 3 Indicadores de Gestión (KPIs) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5 mb-7">
+              {/* KPI 1: Total de participantes / partidas */}
+              <div className="bg-gradient-to-br from-[#1A3A6B] to-[#15538F] border border-cyan-400/30 p-5 sm:p-6 rounded-3xl shadow-xl">
+                <p className="text-cyan-200/80 font-black uppercase tracking-wider text-[11px] sm:text-xs mb-1">
+                  1. Total de Participantes
                 </p>
-                <h3 className="text-5xl sm:text-6xl font-black">
-                  {stats.promedio}%
-                </h3>
-                <p className="text-white/80 text-xs font-bold mt-2">
-                  Promedio general de aciertos 🎓
+                <div className="flex items-baseline gap-2">
+                  <h3 className="text-4xl sm:text-5xl font-black text-white">
+                    {kpisStats.totalPartidas}
+                  </h3>
+                  <span className="text-xs font-bold text-cyan-200">
+                    partidas jugadas
+                  </span>
+                </div>
+                <p className="text-white/85 text-[11px] font-bold mt-2.5 leading-snug">
+                  💧 Consumo: {kpisStats.cantM1} · 🏛️ Institucional:{' '}
+                  {kpisStats.cantM2}
+                  {kpisStats.cantCombinados > 0
+                    ? ` · ✨ Combinados: ${kpisStats.cantCombinados}`
+                    : ''}
+                </p>
+              </div>
+
+              {/* KPI 2: Porcentaje de respuestas correctas (Efectividad) */}
+              <div className="bg-gradient-to-br from-[#0F766E] to-[#0D9488] border border-emerald-300/30 p-5 sm:p-6 rounded-3xl shadow-xl">
+                <p className="text-emerald-100/80 font-black uppercase tracking-wider text-[11px] sm:text-xs mb-1">
+                  2. Efectividad General
+                </p>
+                <div className="flex items-baseline gap-2">
+                  <h3 className="text-4xl sm:text-5xl font-black text-white">
+                    {kpisStats.efectividadPct}%
+                  </h3>
+                  <span className="text-xs font-bold text-emerald-100">
+                    ({kpisStats.promedioSobre10} / 10)
+                  </span>
+                </div>
+                <p className="text-white/85 text-[11px] font-bold mt-2.5 leading-snug">
+                  ✅ {kpisStats.aciertosTotales} aciertos sobre{' '}
+                  {kpisStats.preguntasRespondidas} respuestas
+                </p>
+              </div>
+
+              {/* KPI 3: Tasa de Especialistas en Acción / Rol predominante */}
+              <div className="bg-gradient-to-br from-[#B45309] to-[#D97706] border border-amber-300/30 p-5 sm:p-6 rounded-3xl shadow-xl">
+                <p className="text-amber-100/85 font-black uppercase tracking-wider text-[11px] sm:text-xs mb-1">
+                  3. Especialistas en Acción (9–10)
+                </p>
+                <div className="flex items-baseline gap-2">
+                  <h3 className="text-4xl sm:text-5xl font-black text-white">
+                    {kpisStats.tasaEspecialistasPct}%
+                  </h3>
+                  <span className="text-xs font-bold text-amber-100">
+                    ({kpisStats.cantEspecialistas} jugadores)
+                  </span>
+                </div>
+                <p className="text-white/90 text-[11px] font-bold mt-2.5 leading-snug truncate">
+                  🏅 Rol predominante: {kpisStats.rolPredominante}
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8">
               <div className="lg:col-span-1">
-                <div className="mb-4 px-2">
-                  <h4 className="text-lg font-black flex items-center gap-2 text-yellow-400">
+                <div className="mb-3 px-1">
+                  <h4 className="text-base sm:text-lg font-black flex items-center gap-2 text-yellow-400">
                     🏆 Ranking Top 10
                   </h4>
                   <p className="text-[11px] text-white/55 font-semibold mt-0.5">
@@ -1252,7 +1491,7 @@ export default function AdminPanel({ onVolver }) {
                   {stats.ranking?.map((r, i) => (
                     <div
                       key={r.id}
-                      className="flex items-center gap-3 p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
+                      className="flex items-center gap-3 p-3.5 sm:p-4 border-b border-white/5 last:border-0 hover:bg-white/5 transition-all"
                     >
                       <div
                         className={`w-8 h-8 rounded-lg flex items-center justify-center font-black text-xs flex-shrink-0 ${
@@ -1272,11 +1511,9 @@ export default function AdminPanel({ onVolver }) {
                         <p className="text-[10px] text-white/60 truncate font-extrabold">
                           {r.modulo_jugado || 'General'}
                         </p>
-                        {r.email && (
-                          <p className="text-[11px] text-cyan-300/80 truncate font-semibold">
-                            {r.email}
-                          </p>
-                        )}
+                        <p className="text-[11px] text-cyan-300/80 truncate font-semibold">
+                          {r.email || 'Sin correo'}
+                        </p>
                       </div>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
                         <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-lg font-black text-xs">
@@ -1296,7 +1533,7 @@ export default function AdminPanel({ onVolver }) {
                     </div>
                   ))}
                   {(!stats.ranking || stats.ranking.length === 0) && (
-                    <div className="p-8 text-center text-white/20 italic text-sm">
+                    <div className="p-8 text-center text-white/30 italic text-sm">
                       No hay datos aún
                     </div>
                   )}
@@ -1304,79 +1541,123 @@ export default function AdminPanel({ onVolver }) {
               </div>
 
               <div className="lg:col-span-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-4 px-2">
-                  <h4 className="text-lg font-black flex items-center gap-2">
-                    🕒 Últimas Participaciones
-                  </h4>
-                  <button
-                    type="button"
-                    onClick={exportarEstadisticasCSV}
-                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black shadow-lg flex items-center gap-1.5 transition-all cursor-pointer"
-                  >
-                    📥 Exportar Excel / CSV
-                  </button>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3 px-1">
+                  <div>
+                    <h4 className="text-base sm:text-lg font-black flex items-center gap-2">
+                      📧 Participantes y Correos ({participacionesFiltradas.length})
+                    </h4>
+                    <p className="text-[11px] text-white/55 font-semibold">
+                      Correos recopilados: {kpisStats.totalConCorreo} ({kpisStats.correosUnicos} únicos)
+                    </p>
+                  </div>
+
+                  {/* Buscador rápido y filtro por módulo */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="search"
+                      value={busquedaStats}
+                      onChange={(e) => setBusquedaStats(e.target.value)}
+                      placeholder="Buscar nombre o correo..."
+                      className="bg-slate-800 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white placeholder:text-white/40 outline-none focus:border-cyan-400 min-w-[180px]"
+                    />
+                    <select
+                      value={filtroModuloStats}
+                      onChange={(e) => setFiltroModuloStats(e.target.value)}
+                      className="bg-slate-800 border border-white/15 rounded-xl px-3 py-2 text-xs font-bold text-white outline-none focus:border-cyan-400 cursor-pointer"
+                    >
+                      <option value="todos">Todos los módulos</option>
+                      <option value="consumo_conciencia">
+                        💧 Consumo y Conciencia
+                      </option>
+                      <option value="institucional_epas">
+                        🏛️ Institucional EPAS
+                      </option>
+                      <option value="modulo_3">🌱 Módulo 3</option>
+                      <option value="combinado">✨ Combinados</option>
+                    </select>
+                  </div>
                 </div>
+
                 <div className="bg-white/5 border border-white/10 rounded-3xl overflow-x-auto shadow-2xl">
                   <table className="w-full text-left border-collapse">
-                    <thead className="bg-white/10 text-[10px] font-black uppercase text-white/50">
+                    <thead className="bg-white/10 text-[10px] font-black uppercase text-white/60">
                       <tr>
-                        <th className="p-4">Nombre</th>
-                        <th className="p-4">Correo Electrónico</th>
-                        <th className="p-4">Módulo Jugado</th>
-                        <th className="p-4">Puntos</th>
-                        <th className="p-4">Tiempo</th>
-                        <th className="p-4">Fecha</th>
-                        <th className="p-4 text-center">Acción</th>
+                        <th className="p-3.5">Nombre</th>
+                        <th className="p-3.5">Correo Electrónico</th>
+                        <th className="p-3.5">Módulo Jugado</th>
+                        <th className="p-3.5">Puntaje y Rol</th>
+                        <th className="p-3.5">Tiempo</th>
+                        <th className="p-3.5">Fecha</th>
+                        <th className="p-3.5 text-center">Acción</th>
                       </tr>
                     </thead>
                     <tbody className="text-xs">
-                      {stats.recientes?.map((r) => (
-                        <tr
-                          key={r.id}
-                          className="border-t border-white/5 hover:bg-white/5 transition-all"
-                        >
-                          <td className="p-4 font-bold whitespace-nowrap">
-                            {r.nombre}
-                          </td>
-                          <td className="p-4 text-cyan-200/90 font-semibold whitespace-nowrap">
-                            {r.email || (
-                              <span className="text-white/25 italic">—</span>
-                            )}
-                          </td>
-                          <td className="p-4 text-white/80 font-bold whitespace-nowrap">
-                            {r.modulo_jugado || 'General'}
-                          </td>
-                          <td className="p-4 whitespace-nowrap">
-                            <span className="bg-cyan-500/20 text-cyan-400 px-2 py-0.5 rounded-full font-black">
-                              {r.puntaje}/{r.total}
-                            </span>
-                          </td>
-                          <td className="p-4 text-amber-200/90 font-bold whitespace-nowrap">
-                            ⏱️ {formatearTiempo(r.tiempo_total)}
-                          </td>
-                          <td className="p-4 text-white/30 font-bold whitespace-nowrap">
-                            {r.fecha
-                              ? new Date(r.fecha).toLocaleDateString()
-                              : '—'}
-                          </td>
-                          <td className="p-4 text-center">
-                            <button
-                              onClick={() => setConfirmDeleteParticipacion(r)}
-                              title="Eliminar participación"
-                              className="text-red-400/50 hover:text-red-400 hover:bg-red-500/10 px-2 py-1 rounded-lg transition-all font-bold cursor-pointer"
-                            >
-                              🗑️
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                      {(!stats.recientes || stats.recientes.length === 0) && (
+                      {participacionesFiltradas.map((r) => {
+                        const rolInfo = getRolPorPuntaje(r.puntaje, r.total);
+                        return (
+                          <tr
+                            key={r.id}
+                            className="border-t border-white/5 hover:bg-white/5 transition-all"
+                          >
+                            <td className="p-3.5 font-bold whitespace-nowrap">
+                              {r.nombre}
+                            </td>
+                            <td className="p-3.5 text-cyan-200/90 font-semibold whitespace-nowrap">
+                              {r.email ? (
+                                r.email
+                              ) : (
+                                <span className="text-white/35 italic">
+                                  Sin correo
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-3.5 text-white/85 font-bold whitespace-nowrap">
+                              {r.modulo_jugado || 'General'}
+                            </td>
+                            <td className="p-3.5 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className="bg-cyan-500/20 text-cyan-300 px-2 py-0.5 rounded-full font-black">
+                                  {r.puntaje}/{r.total || 10}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[10px] font-black ${rolInfo.badge}`}
+                                >
+                                  {rolInfo.nombre}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="p-3.5 text-amber-200/90 font-bold whitespace-nowrap">
+                              ⏱️ {formatearTiempo(r.tiempo_total)}
+                            </td>
+                            <td className="p-3.5 text-white/50 font-bold whitespace-nowrap">
+                              {r.fecha
+                                ? new Date(r.fecha).toLocaleString('es-AR', {
+                                    dateStyle: 'short',
+                                    timeStyle: 'short',
+                                  })
+                                : '—'}
+                            </td>
+                            <td className="p-3.5 text-center">
+                              <button
+                                onClick={() => setConfirmDeleteParticipacion(r)}
+                                title="Eliminar participación"
+                                className="text-red-400/50 hover:text-red-400 hover:bg-red-500/10 px-2 py-1 rounded-lg transition-all font-bold cursor-pointer"
+                              >
+                                🗑️
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {participacionesFiltradas.length === 0 && (
                         <tr>
                           <td
                             colSpan={7}
-                            className="p-8 text-center text-white/20 italic text-sm"
+                            className="p-8 text-center text-white/35 italic text-sm"
                           >
-                            No hay participaciones registradas aún
+                            {kpisStats.totalPartidas === 0
+                              ? 'No hay participaciones registradas aún'
+                              : 'No se encontraron participantes con ese filtro'}
                           </td>
                         </tr>
                       )}
